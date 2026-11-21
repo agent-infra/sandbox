@@ -156,6 +156,7 @@ const { watcher_id: watcherId, initial_cursor: initialCursor } = (created.body a
 const script = "touch /tmp/demo/scratch.tmp; sleep 1; echo report > /tmp/demo/report.txt; touch /tmp/demo/build.done";
 await client.bash.exec({ command: script, async_mode: true }); // exclude filters out scratch.tmp.
 
+// Start at initial_cursor for new changes. A cursor of 0 replays buffered history.
 let cursor = initialCursor;
 for (let done = false; !done; ) {
   const polled = await fs.watchPoll(watcherId, { cursor, timeout: 10 });
