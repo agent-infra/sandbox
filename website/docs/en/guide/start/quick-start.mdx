@@ -14,6 +14,8 @@ import { Tab, Tabs } from '@rspress/core/theme';
 
 Run one of the following commands, depending on your registry.
 
+Use the Volcengine mirror for faster downloads in mainland China. Pin a version tag because the mirror caches images by tag and `latest` can point to an older release.
+
 ```bash
 docker run --security-opt seccomp=unconfined --rm -it \
   -p 127.0.0.1:8080:8080 ghcr.io/agent-infra/sandbox:1.11.0
