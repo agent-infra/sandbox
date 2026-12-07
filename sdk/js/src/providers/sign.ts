@@ -233,5 +233,12 @@ export async function request(
     body: requestParam.body || undefined,
   });
 
+  if (!response.ok) {
+    const responseBody = await response.text();
+    throw new Error(
+      `Volcengine ${action} request failed: HTTP ${response.status} ${response.statusText}${responseBody ? ` - ${responseBody}` : ''}`.trim(),
+    );
+  }
+
   return response.json();
 }

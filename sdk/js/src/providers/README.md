@@ -43,6 +43,14 @@ await provider.deleteSandbox('function-id', sandboxId);
 await provider.setSandboxTimeout('function-id', sandboxId, 120);
 ```
 
+### Error Handling
+
+Network failures and non-successful HTTP responses reject the operation's promise.
+HTTP errors include the API action, status code, status text when available, and
+response body. Handle these failures with `try`/`catch`; callers that previously
+inspected returned HTTP error payloads should handle a rejected promise instead.
+Successful JSON responses retain their existing shape.
+
 ### Application Management
 
 The provider also supports application lifecycle management:

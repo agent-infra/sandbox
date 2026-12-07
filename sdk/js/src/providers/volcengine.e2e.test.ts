@@ -1,6 +1,17 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { VolcengineProvider } from './volcengine';
 
+// API failures may use an HTTP error status or error metadata in a 2xx response.
+async function captureExpectedHttpError(operation: Promise<any>): Promise<any> {
+  return operation.catch((error) => {
+    expect(error).toBeInstanceOf(Error);
+    expect(error.message).toMatch(
+      /^Volcengine \w+ request failed: HTTP [45]\d\d/,
+    );
+    return { ResponseMetadata: { Error: { Message: error.message } } };
+  });
+}
+
 describe('VolcengineProvider E2E Tests - Sandbox Operations', () => {
   let provider: VolcengineProvider;
   let testFunctionId: string;
@@ -100,7 +111,9 @@ describe('VolcengineProvider E2E Tests - Sandbox Operations', () => {
 
     it('should handle invalid function ID gracefully', async () => {
       const invalidFunctionId = 'invalid-function-id';
-      const result = await provider.createSandbox(invalidFunctionId, 60);
+      const result = await captureExpectedHttpError(
+        provider.createSandbox(invalidFunctionId, 60),
+      );
 
       expect(result).toBeDefined();
       // Expect an error response
@@ -134,7 +147,9 @@ describe('VolcengineProvider E2E Tests - Sandbox Operations', () => {
 
     it('should handle non-existent sandbox gracefully', async () => {
       const nonExistentId = 'non-existent-sandbox-id';
-      const result = await provider.getSandbox(testFunctionId, nonExistentId);
+      const result = await captureExpectedHttpError(
+        provider.getSandbox(testFunctionId, nonExistentId),
+      );
 
       expect(result).toBeDefined();
       expect(result.ResponseMetadata?.Error).toBeDefined();
@@ -214,10 +229,12 @@ describe('VolcengineProvider E2E Tests - Sandbox Operations', () => {
       }
 
       const invalidTimeout = -1;
-      const result = await provider.setSandboxTimeout(
-        testFunctionId,
-        createdSandboxId,
-        invalidTimeout,
+      const result = await captureExpectedHttpError(
+        provider.setSandboxTimeout(
+          testFunctionId,
+          createdSandboxId,
+          invalidTimeout,
+        ),
       );
 
       expect(result).toBeDefined();
@@ -245,18 +262,16 @@ describe('VolcengineProvider E2E Tests - Sandbox Operations', () => {
       expect(deleteResult.ResponseMetadata.Error).toBeUndefined();
 
       // Verify deletion by trying to get the sandbox
-      const getResult = await provider.getSandbox(
-        testFunctionId,
-        sandboxToDelete,
+      const getResult = await captureExpectedHttpError(
+        provider.getSandbox(testFunctionId, sandboxToDelete),
       );
       expect(getResult.ResponseMetadata?.Error).toBeDefined();
     });
 
     it('should handle deletion of non-existent sandbox', async () => {
       const nonExistentId = 'non-existent-sandbox-id';
-      const result = await provider.deleteSandbox(
-        testFunctionId,
-        nonExistentId,
+      const result = await captureExpectedHttpError(
+        provider.deleteSandbox(testFunctionId, nonExistentId),
       );
 
       expect(result).toBeDefined();
@@ -272,16 +287,20 @@ describe('VolcengineProvider E2E Tests - Sandbox Operations', () => {
         secretKey: 'invalid-secret-key',
       });
 
-      const result = await invalidProvider.createSandbox(testFunctionId, 60);
+      const result = await captureExpectedHttpError(
+        invalidProvider.createSandbox(testFunctionId, 60),
+      );
       expect(result).toBeDefined();
       expect(result.ResponseMetadata?.Error).toBeDefined();
     });
 
     it('should handle malformed request parameters', async () => {
-      const result = await provider.createSandbox(testFunctionId, 60, {
-        invalidField: 'should-be-ignored',
-        metadata: 'invalid-metadata-type', // Should be object
-      });
+      const result = await captureExpectedHttpError(
+        provider.createSandbox(testFunctionId, 60, {
+          invalidField: 'should-be-ignored',
+          metadata: 'invalid-metadata-type', // Should be object
+        }),
+      );
 
       expect(result).toBeDefined();
       // API should either ignore invalid fields or return error
