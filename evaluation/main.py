@@ -16,6 +16,7 @@ Run from tool_evaluation directory:
 
 import argparse
 import asyncio
+from contextlib import AsyncExitStack
 from datetime import datetime, timezone, timedelta
 import json
 import os
@@ -53,8 +54,8 @@ MCP_SERVER_URL = os.getenv("MCP_SERVER_URL", "http://localhost:8080/mcp")
 MAX_CONCURRENT_TASKS = int(os.getenv("MAX_CONCURRENT_TASKS", "5"))
 
 # Global MCP Session
-_mcp_session: ClientSession = None
-_mcp_streams = None
+_mcp_session: ClientSession | None = None
+_mcp_exit_stack: AsyncExitStack | None = None
 
 
 # ============================================================================
@@ -62,19 +63,23 @@ _mcp_streams = None
 # ============================================================================
 
 
-async def init_global_mcp_session(server_url: str) -> ClientSession:
+async def init_global_mcp_session(server_url: str) -> ClientSession | None:
     """Initialize global MCP session once."""
-    global _mcp_session, _mcp_streams
+    global _mcp_session, _mcp_exit_stack
 
     if _mcp_session is not None:
         return _mcp_session
 
     try:
-        _mcp_streams = streamablehttp_client(server_url)
-        read_stream, write_stream, _ = await _mcp_streams.__aenter__()
-        _mcp_session = ClientSession(read_stream, write_stream)
-        await _mcp_session.__aenter__()
-        await _mcp_session.initialize()
+        async with AsyncExitStack() as stack:
+            read_stream, write_stream, _ = await stack.enter_async_context(
+                streamablehttp_client(server_url)
+            )
+            session = await stack.enter_async_context(ClientSession(read_stream, write_stream))
+            await session.initialize()
+            # Cache only a ready session; failures and cancellation unwind locally.
+            _mcp_exit_stack = stack.pop_all()
+            _mcp_session = session
         print(f"✅ Global MCP session initialized: {server_url}")
         return _mcp_session
     except Exception as e:
@@ -85,21 +90,14 @@ async def init_global_mcp_session(server_url: str) -> ClientSession:
 
 async def cleanup_global_mcp_session():
     """Cleanup global MCP session."""
-    global _mcp_session, _mcp_streams
+    global _mcp_session, _mcp_exit_stack
 
-    if _mcp_session:
-        try:
-            await _mcp_session.__aexit__(None, None, None)
-        except:
-            pass
-        _mcp_session = None
-
-    if _mcp_streams:
-        try:
-            await _mcp_streams.__aexit__(None, None, None)
-        except:
-            pass
-        _mcp_streams = None
+    stack = _mcp_exit_stack
+    _mcp_session = None
+    _mcp_exit_stack = None
+    if stack is not None:
+        # Exit the session before its transport, in the task that entered them.
+        await stack.aclose()
 
 
 # ============================================================================
@@ -496,36 +494,34 @@ async def run_evaluation(
 
     eval_file = Path(eval_path)
 
-    # Initialize global MCP session
-    if mcp_server_url:
-        await init_global_mcp_session(mcp_server_url)
-        # Upload test files to sandbox based on evaluation file
-        await upload_test_files_to_sandbox(eval_file)
-
-    # Parse evaluation tasks using parser
-    parser = XMLDatasetParser()
-    tasks = parser.parse(eval_file)
-    print(f"📋 Loaded {len(tasks)} evaluation tasks")
-
-    # Get tools from MCP server
-    tools = []
-    if mcp_server_url:
-        tools = await get_mcp_tools()
-        print(f"✅ Retrieved {len(tools)} tools from MCP server")
-
-    # Initialize agent loop
-    if agent_type == "openai":
-        agent_kwargs: Dict[str, Any] = {"mcp_session": _mcp_session}
-        if openai_base_url:
-            agent_kwargs["base_url"] = openai_base_url
-        if openai_model:
-            agent_kwargs["model"] = openai_model
-        agent = OpenAIAgentLoop(**agent_kwargs)
-    else:
-        agent = AzureOpenAIAgentLoop(mcp_session=_mcp_session)
-    print(f"🤖 Using agent: {agent.__class__.__name__}")
-
     try:
+        # Include setup in the cleanup scope, not just task execution.
+        if mcp_server_url:
+            session = await init_global_mcp_session(mcp_server_url)
+            if session is None:
+                raise RuntimeError(f"Failed to initialize MCP session: {mcp_server_url}")
+            await upload_test_files_to_sandbox(eval_file)
+
+        parser = XMLDatasetParser()
+        tasks = parser.parse(eval_file)
+        print(f"📋 Loaded {len(tasks)} evaluation tasks")
+
+        tools = []
+        if mcp_server_url:
+            tools = await get_mcp_tools()
+            print(f"✅ Retrieved {len(tools)} tools from MCP server")
+
+        if agent_type == "openai":
+            agent_kwargs: Dict[str, Any] = {"mcp_session": _mcp_session}
+            if openai_base_url:
+                agent_kwargs["base_url"] = openai_base_url
+            if openai_model:
+                agent_kwargs["model"] = openai_model
+            agent = OpenAIAgentLoop(**agent_kwargs)
+        else:
+            agent = AzureOpenAIAgentLoop(mcp_session=_mcp_session)
+        print(f"🤖 Using agent: {agent.__class__.__name__}")
+
         # Run all tasks serially
         results = []
         for i, task in enumerate(tasks):
