@@ -4,10 +4,28 @@ Dataset Parser Module
 Responsible for parsing evaluation datasets from various formats (XML, JSON, etc.).
 """
 
+import re
 import xml.etree.ElementTree as ET
 from abc import ABC, abstractmethod
 from pathlib import Path
 from typing import Any, Dict, List
+
+
+def score_response(task: Dict[str, Any], actual_response: str | None) -> int:
+    """Score a literal or regex response for a parsed evaluation task."""
+    if not actual_response:
+        return 0
+
+    expected_response = task["response"]
+    if task.get("response_is_pattern"):
+        try:
+            return int(
+                re.search(expected_response, actual_response, re.DOTALL) is not None
+            )
+        except re.error:
+            pass
+
+    return int(actual_response == expected_response)
 
 
 class BaseDatasetParser(ABC):
@@ -25,6 +43,7 @@ class BaseDatasetParser(ABC):
             List of evaluation tasks, each containing:
             - prompt: str - The task prompt
             - response: str - Expected response (or regex pattern)
+            - response_is_pattern: bool - Whether to match the response as a regex
         """
         pass
 
@@ -43,7 +62,7 @@ class XMLDatasetParser(BaseDatasetParser):
             file_path: Path to XML evaluation file
 
         Returns:
-            List of evaluation tasks with "prompt" and "response" keys
+            List of evaluation tasks with "prompt", "response", and "response_is_pattern" keys
         """
         try:
             tree = ET.parse(file_path)
@@ -68,6 +87,7 @@ class XMLDatasetParser(BaseDatasetParser):
                     eval_dict = {
                         "prompt": (prompt_elem.text or "").strip(),
                         "response": expected_response,
+                        "response_is_pattern": response_elem is None,
                     }
                     evaluations.append(eval_dict)
 
