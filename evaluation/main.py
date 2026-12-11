@@ -30,7 +30,7 @@ from mcp.client.streamable_http import streamablehttp_client
 from dotenv import load_dotenv
 
 from agent_loop import AzureOpenAIAgentLoop, OpenAIAgentLoop, BaseAgentLoop
-from dataset_parser import XMLDatasetParser
+from dataset_parser import XMLDatasetParser, score_response
 
 load_dotenv()
 
@@ -184,18 +184,7 @@ async def evaluate_single_task(
 
         duration_seconds = time.time() - start_time
 
-        # Use regex matching for evaluation
-        # Ground truth is expected to be a regex pattern
-        score = 0
-        if actual_response:
-            try:
-                # Use search to check if pattern exists in response (partial match)
-                # This allows response_pattern to match substrings
-                if re.search(task["response"], actual_response, re.DOTALL):
-                    score = 1
-            except re.error:
-                # If pattern is invalid, fall back to exact string comparison
-                score = int(actual_response == task["response"])
+        score = score_response(task, actual_response)
 
         return {
             "prompt": task["prompt"],
