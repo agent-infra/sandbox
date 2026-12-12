@@ -4,7 +4,8 @@ import { getResponseBody } from "./getResponseBody.js";
 export async function getErrorResponseBody(response: Response): Promise<unknown> {
     let contentType = response.headers.get("Content-Type")?.toLowerCase();
     if (contentType == null || contentType.length === 0) {
-        return getResponseBody(response);
+        const parsed = await getResponseBody(response);
+        return parsed.ok ? parsed.body : parsed;
     }
 
     if (contentType.indexOf(";") !== -1) {
