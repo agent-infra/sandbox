@@ -257,6 +257,11 @@ export async function fetcherImpl<R = unknown>(args: Fetcher.Args): Promise<APIR
         );
 
         if (response.status >= 200 && response.status < 400) {
+            const parsed = await getResponseBody(response, args.responseType);
+            if (parsed.ok === false) {
+                return { ...parsed, rawResponse: toRawResponse(response) };
+            }
+
             if (logger.isDebug()) {
                 const metadata = {
                     method: args.method,
@@ -267,7 +272,7 @@ export async function fetcherImpl<R = unknown>(args: Fetcher.Args): Promise<APIR
             }
             return {
                 ok: true,
-                body: (await getResponseBody(response, args.responseType)) as R,
+                body: parsed.body as R,
                 headers: response.headers,
                 rawResponse: toRawResponse(response),
             };
