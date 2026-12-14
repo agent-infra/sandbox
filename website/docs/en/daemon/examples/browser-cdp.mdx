@@ -1,91 +1,70 @@
-import { ApiV1, ApiV2, Tab, Tabs } from '@theme';
+import { Tab, Tabs } from '@theme';
 
-# Browser (CDP)
+# CDP Connections
 
-When an agent needs full page automation, hand the sandbox's Chromium to Playwright or Puppeteer. The daemon supplies the CDP endpoint, and the client connects to and drives the same browser instance.
+Besides built-in browser skills and Browser MCP, you can fetch a public CDP URL and drive Chromium directly with Playwright or Puppeteer. The `get_info()` / `getInfo()` examples below target Linux: start Chromium or use a gateway configured to launch it on the first CDP connection; in the desktop image, you can also open it from the Browser launcher.
 
-Routes:
+- Required capabilities: `browser`, plus `files` when retrieving downloads (see [Setup](/daemon/examples#setup)). Run the blocks for one language in order; later steps reuse `client` and the CDP URL from the first step.
+- Standalone deployments: enable remote debugging in Chromium (for example, `--remote-debugging-port=9222`). Local clients can connect to its debugging endpoint; for access through a gateway, configure `/cdp/*` forwarding as described in [CDP Access](/daemon/basic/cdp).
+- Windows: desktop images expose `/cdp/*` on port 8080—read `webSocketDebuggerUrl` from `GET /cdp/json/version`; standalone `aiod.exe` omits `/v1/browser/info`.
 
-<ApiV2>
+## Get CDP URL
 
-- `GET /v2/browser/info`
-
-</ApiV2>
-
-<ApiV1>
-
-- `GET /v1/browser/info`
-
-</ApiV1>
-
-For automation without a framework — navigate, snapshot, fill, click, screenshot over REST — see [Browser Use](/daemon/examples/browser-use).
-
-## Requirements
-
-<ApiV2>
-
-The `capabilities` object from `GET /v2/sandbox` should include `browser`.
-
-</ApiV2>
-
-<ApiV1>
-
-`GET /v1/capabilities` should report `browser`.
-
-</ApiV1>
-
-A Chromium started with `--remote-debugging-port=9222` must be reachable from the daemon. The daemon connects to it as a CDP client; it does not launch or proxy it.
-
-## Get the CDP URL
-
-`cdp_url` is Chromium's WebSocket endpoint rewritten to the public origin:
-
-<ApiV2>
-
-```python
-BASE_URL = "http://127.0.0.1:18091"
-sb = Aio(BASE_URL)
-cdp_url = sb.get("/v2/browser/info")["cdp_url"]
-print(cdp_url)
-# -> ws://127.0.0.1:18091/cdp/devtools/browser/9ca46b6e-ab32-46b1-8e7e-7af3d540de4b
-```
-
-</ApiV2>
-
-<ApiV1>
-
-```python
-from agent_sandbox import Sandbox
-
-BASE_URL = "http://127.0.0.1:18091"
-client = Sandbox(base_url=BASE_URL)
-
-cdp_url = client.browser.get_info().data.cdp_url
-print(cdp_url)
-# -> ws://127.0.0.1:18091/cdp/devtools/browser/9ca46b6e-ab32-46b1-8e7e-7af3d540de4b
-```
-
-</ApiV1>
-
-The path lives under `/cdp/`, which the deployment serves, not the daemon. See [CDP Access](/daemon/basic/cdp).
-
-## Connect with Playwright
-
-Pass `cdp_url` to `connect_over_cdp`:
+Fetch the rewritten public `cdp_url` from `GET /v1/browser/info` (`wss://` behind HTTPS/WSS proxies, otherwise `ws://`). The URL may carry access credentials: pass it unchanged to the browser client and log only whether it was received:
 
 <Tabs groupId="sdk-lang">
 <Tab label="Python">
 
 ```python
-import httpx
+from agent_sandbox import Sandbox
+
+BASE_URL = "http://127.0.0.1:8080"  # Set to the sandbox URL your client can reach; local prebuilt image uses :8080.
+client = Sandbox(base_url=BASE_URL)
+cdp_url = client.browser.get_info().data.cdp_url
+print("cdp_url received:", bool(cdp_url))
+# → cdp_url received: True
+```
+
+</Tab>
+<Tab label="TypeScript">
+
+```ts
+import { SandboxClient } from "@agent-infra/sandbox";
+
+const BASE_URL = "http://127.0.0.1:8080"; // Set to the sandbox URL your client can reach; local prebuilt image uses :8080.
+const client = new SandboxClient({ environment: BASE_URL });
+const info = await client.browser.getInfo();
+if (!info.ok || !info.body.data) throw new Error("failed to get browser info");
+const cdpUrl = info.body.data.cdp_url;
+console.log("cdp_url received:", Boolean(cdpUrl));
+// → cdp_url received: true
+```
+
+</Tab>
+<Tab label="curl">
+
+```bash
+BASE_URL="${BASE_URL:-http://127.0.0.1:8080}" # Set to the sandbox URL your client can reach; local prebuilt image uses :8080.
+# Add -H "x-api-key: <key>" when auth is enabled.
+CDP_URL=$(curl -fsS "$BASE_URL/v1/browser/info" | python3 -c 'import json, sys; print(json.load(sys.stdin)["data"]["cdp_url"])')
+echo "cdp_url received: $([ -n "$CDP_URL" ] && echo yes || echo no)"
+```
+
+</Tab>
+</Tabs>
+
+## Playwright
+
+Pass the full `cdp_url` to `connect_over_cdp` (preserves `/cdp/` and query params), and reuse the existing context and page so Playwright shares the Chromium instance with `/v1/browser/*`:
+
+<Tabs groupId="sdk-lang">
+<Tab label="Python">
+
+```python
 from playwright.sync_api import sync_playwright
 
-BASE_URL = "http://127.0.0.1:18091"
-cdp_url = httpx.get(f"{BASE_URL}/v1/browser/info").json()["data"]["cdp_url"]
-
 with sync_playwright() as p:
-    browser = p.chromium.connect_over_cdp(cdp_url)
-    page = browser.contexts[0].pages[0]
+    page = p.chromium.connect_over_cdp(cdp_url).contexts[0].pages[0]
     page.goto("https://example.com")
     print(page.title())
     # → Example Domain
@@ -97,10 +76,7 @@ with sync_playwright() as p:
 ```ts
 import { chromium } from "playwright-core";
 
-const BASE_URL = "http://127.0.0.1:18091";
-const info = await fetch(`${BASE_URL}/v1/browser/info`).then((r) => r.json());
-
-const browser = await chromium.connectOverCDP(info.data.cdp_url);
+const browser = await chromium.connectOverCDP(cdpUrl);
 const page = browser.contexts()[0].pages()[0];
 await page.goto("https://example.com");
 console.log(await page.title());
@@ -110,28 +86,95 @@ console.log(await page.title());
 </Tab>
 </Tabs>
 
-Playwright keeps the `/cdp/` prefix and any query string, so `cdp_url` works unmodified. Take the existing context and page rather than launching one: the browser belongs to the sandbox and is shared with the daemon's own REST tools.
+## Puppeteer
 
-## Connect with Puppeteer
-
-Use `browserWSEndpoint`. Puppeteer's `browserURL` drops the path prefix:
+Pass `cdp_url` via `browserWSEndpoint` (`browserURL` drops the `/cdp/` prefix):
 
 ```javascript
 import puppeteer from "puppeteer-core";
 
-const BASE_URL = "http://127.0.0.1:18091";
-
-const info = await fetch(`${BASE_URL}/v1/browser/info`).then((r) => r.json());
-const browser = await puppeteer.connect({ browserWSEndpoint: info.data.cdp_url });
+const browser = await puppeteer.connect({ browserWSEndpoint: cdpUrl }); // cdpUrl from the first step
 const [page] = await browser.pages();
 await page.goto("https://example.com");
 console.log(await page.title());
 // → Example Domain
 ```
 
+## Download files
+
+When the client and sandbox run on different hosts, browser downloads land on the sandbox filesystem. Create the download directory with `POST /v1/file/mkdir`, point `Browser.setDownloadBehavior` at that directory, wait for completion, then pull the file back via `download_file`:
+
+<Tabs groupId="sdk-lang">
+<Tab label="Python">
+
+```python
+import httpx
+DOWNLOAD_DIR = "/tmp/cdp-downloads"
+mk = httpx.post(f"{BASE_URL}/v1/file/mkdir", json={"path": DOWNLOAD_DIR, "parents": True}).raise_for_status().json()
+assert mk["success"], mk["message"]
+
+with sync_playwright() as p:
+    context = p.chromium.connect_over_cdp(cdp_url).contexts[0]
+    page = context.pages[0]
+    cdp = context.new_cdp_session(page)
+    events = {}
+    cdp.on("Browser.downloadWillBegin", lambda e: events.update(name=e["suggestedFilename"]))
+    cdp.on("Browser.downloadProgress", lambda e: events.update(state=e["state"]))
+    cdp.send("Browser.setDownloadBehavior", {"behavior": "allow", "downloadPath": DOWNLOAD_DIR, "eventsEnabled": True})
+    page.set_content('<a id="dl" download="report.txt" href="data:text/plain,hello%20sandbox">Download</a>')
+    page.click("#dl")
+    for _ in range(40):  # Wait up to 10 seconds.
+        if events.get("state") != "completed":
+            page.wait_for_timeout(250)
+    assert events.get("state") == "completed", "download did not finish in time"
+
+file_name = events["name"]
+content = b"".join(client.file.download_file(path=f"{DOWNLOAD_DIR}/{file_name}"))
+with open(file_name, "wb") as f:
+    f.write(content)
+print(file_name, len(content))
+# → report.txt 13
+```
+
+</Tab>
+<Tab label="TypeScript">
+
+```ts
+import { writeFileSync } from "node:fs";
+const DOWNLOAD_DIR = "/tmp/cdp-downloads";
+const mk = await fetch(`${BASE_URL}/v1/file/mkdir`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ path: DOWNLOAD_DIR, parents: true }),
+});
+const mkBody = (await mk.json()) as { success?: boolean; message?: string };
+if (!mk.ok || !mkBody.success) throw new Error(mkBody.message ?? `mkdir failed: ${mk.status}`);
+
+const cdp = await browser.contexts()[0].newCDPSession(page);
+let fileName = "", state = "";
+cdp.on("Browser.downloadWillBegin", (e) => (fileName = e.suggestedFilename));
+cdp.on("Browser.downloadProgress", (e) => (state = e.state));
+await cdp.send("Browser.setDownloadBehavior", { behavior: "allow", downloadPath: DOWNLOAD_DIR, eventsEnabled: true });
+await page.setContent('<a id="dl" download="report.txt" href="data:text/plain,hello%20sandbox">Download</a>');
+await page.click("#dl");
+for (let i = 0; i < 40 && state !== "completed"; i++) await page.waitForTimeout(250); // Wait up to 10 seconds.
+if (state !== "completed") throw new Error("download did not finish in time");
+
+const dl = await client.file.downloadFile({ path: `${DOWNLOAD_DIR}/${fileName}` });
+if (!dl.ok) throw new Error("download failed");
+const bytes = Buffer.from(await dl.body.arrayBuffer());
+writeFileSync(fileName, bytes);
+console.log(fileName, bytes.length);
+// → report.txt 13
+await browser.close(); // Disconnects CDP only.
+```
+
+</Tab>
+</Tabs>
+
 ## Related
 
-- [Browser Use](/daemon/examples/browser-use) — the same Chromium driven by REST calls alone
-- [Browser API](/daemon/basic/browser) — the full REST tool list, MCP tools, and SDK notes
-- [CDP Access](/daemon/basic/cdp) — how a deployment exposes `/cdp/*`
-- [Migration: Removed routes](/daemon/start/migration#removed-routes) — the page automation routes CDP replaces
+- [Browser Automation](/daemon/examples/browser-use) — end-to-end Playwright workflow
+- [Browser API](/daemon/basic/browser) — `/v1/browser/*` tabs, cookies, screenshots, and network logs
+- [CDP Access](/daemon/basic/cdp) — exposing `/cdp/*` via gateway or reverse proxy
+- [File Operations](/daemon/examples/file-ops) — downloading sandbox files with `/v1/file/download`

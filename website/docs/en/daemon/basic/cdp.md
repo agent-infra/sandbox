@@ -1,128 +1,77 @@
 # CDP Access
 
-aiod connects to an already running Chromium over CDP (Chrome DevTools Protocol).
+![CDP connection](/architecture/aiod-cdp-connect.svg)
 
-For external clients to connect, a reverse proxy in front of aiod also has to map Chromium's port `9222` to a public address.
+Use the Chrome DevTools Protocol (CDP) to connect Playwright, Puppeteer, or DevTools to Chromium in the sandbox.
 
-## What aiod does
+## Prebuilt images
 
-aiod connects to `BROWSER_REMOTE_DEBUGGING_HOST:PORT`, `127.0.0.1:9222` by default.
+Use the gateway on port 8080 to get the browser's WebSocket URL.
 
-It answers `GET /v1/browser/info` with the `cdp_url` a client needs to connect to Chromium. Behind a reverse proxy, the address uses the proxy's public address.
+| Image | Discovery endpoint | URL field |
+| :-- | :-- | :-- |
+| Linux | `GET /v1/browser/info` | `data.cdp_url` |
+| Windows | `GET /cdp/json/version` | `webSocketDebuggerUrl` |
 
-aiod does not serve `/cdp/*`. That part is the reverse proxy's job.
+The Linux gateway also accepts direct connections at `/cdp`. List pages at `/cdp/json` or `/cdp/json/list`, inspect browser details at `/cdp/json/version`, and connect to a target at `/cdp/devtools/*`.
 
-## nginx configuration
+Before connecting, verify that Chromium is running or that your gateway is configured to launch it on the first CDP connection. In the desktop image, you can also open Chromium from the Browser launcher. Windows images expose `/cdp/*` and omit `/v1/browser/info`. See [Windows support](/daemon/basic/windows#browser-access).
 
-The prebuilt images already route CDP through nginx. The relevant config:
+## Browser connection
 
-```nginx
-location /cdp/json/ {
-    add_header Access-Control-Allow-Origin "*" always;
-    add_header Access-Control-Allow-Methods "GET, PUT, OPTIONS" always;
-    add_header Access-Control-Allow-Headers "*" always;
-    if ($request_method = OPTIONS) {
-        return 204;
-    }
+Pass the returned URL to Playwright's `connect_over_cdp` or Puppeteer's `browserWSEndpoint`. This example connects to a prebuilt Linux image and prints the titles of its open pages.
 
-    rewrite ^/cdp(/.*)$ $1 break;
-    proxy_pass http://127.0.0.1:9222;
-    proxy_set_header Host 127.0.0.1:9222;
-    proxy_set_header Accept-Encoding "";
-    sub_filter_types application/json;
-    sub_filter_once off;
-    sub_filter 'ws://127.0.0.1:9222/' '$cdp_scheme://$cdp_host$cdp_prefix/cdp/';
-    sub_filter 'ws=127.0.0.1:9222/' 'ws=$cdp_host$cdp_prefix/cdp/';
-}
+```python
+from agent_sandbox import Sandbox
+from playwright.sync_api import sync_playwright
 
-location ~ ^/cdp/devtools/ {
-    rewrite ^/cdp(/.*)$ $1 break;
-    proxy_pass http://127.0.0.1:9222;
-    proxy_http_version 1.1;
-    proxy_set_header Upgrade $http_upgrade;
-    proxy_set_header Connection $connection_upgrade;
-}
+client = Sandbox(base_url="http://127.0.0.1:8080")
+cdp_url = client.browser.get_info().data.cdp_url
+
+with sync_playwright() as p:
+    browser = p.chromium.connect_over_cdp(cdp_url)
+    for page in browser.contexts[0].pages:
+        print(page.title())
 ```
 
-The first block handles the connection info Chromium returns and rewrites its addresses to the public one. The second forwards the DevTools WebSocket connection.
+## Standalone deployment
 
-Chromium's debugging port sends no CORS headers, so a page on another origin is blocked from reading `/cdp/json/*` unless the gateway adds them. WebSocket is not subject to the same-origin policy, so the second block needs none.
+Start Chromium with remote debugging enabled. Local clients can connect directly to its debugging endpoint (`127.0.0.1:9222` by default). Standalone `aiod` connects to the same address by default and does not launch Chromium or proxy `/cdp/*`.
 
-`$cdp_scheme`, `$cdp_host`, and `$cdp_prefix` come from the `X-Forwarded-*` headers, so `cdp_url` stays correct behind another proxy or a path prefix.
+If you expose CDP through a gateway or reverse proxy under `/cdp/*` (for example, for clients on other hosts), configure it as follows. Prebuilt images include this proxy.
 
-## Without nginx
+1. Forward `/cdp/json/*` and rewrite debugger URLs in the response to addresses the client can reach.
+2. Forward WebSocket connections for `/cdp/devtools/*` and preserve the `Upgrade` and `Connection` headers.
+3. Set `X-Forwarded-Host`, `X-Forwarded-Proto`, and optionally `X-Forwarded-Prefix`. With HTTPS, check that the returned URL starts with `wss://`.
 
-Without the image's gateway, your own reverse proxy has to do the same:
+## Downloads
 
-- forward `/cdp/json/*` and rewrite the connection addresses in the response;
-- add CORS headers to `/cdp/json/*`;
-- forward `/cdp/devtools/*` to Chromium's port `9222`;
-- support WebSocket;
-- pass the `X-Forwarded-*` headers through.
+Chromium saves files inside the sandbox. Before starting a download, call `Browser.setDownloadBehavior` with `behavior` set to `allow` and `downloadPath` set to a directory in the sandbox.
 
-Windows deployments also need a reverse proxy in front of the host.
+After the download finishes, retrieve the file with `GET /v1/file/download`. For a prebuilt image running locally, this copies `/tmp/downloads/report.pdf` to your machine.
 
-## Connecting to Chromium
-
-Playwright's `connect_over_cdp` and Puppeteer's `browserWSEndpoint` accept `cdp_url` as is.
-
-```text
-wss://sandbox.example.com/cdp/devtools/browser/<id>
+```bash
+curl -fsS --get "http://127.0.0.1:8080/v1/file/download" \
+  --data-urlencode "path=/tmp/downloads/report.pdf" -o report.pdf
 ```
-
-Some clients accept only `http://host:port` with no path. Give Chromium its own hostname or port and have the proxy forward it to `9222`.
 
 ## Authentication
 
-A browser-side WebSocket usually cannot set request headers. If the gateway requires an API key, add it to `cdp_url` as a query parameter:
+If the gateway requires an API key and the WebSocket client cannot set headers, pass `?api_key=<key>`. Querying `GET /v1/browser/info` with this parameter preserves the key in the returned `cdp_url`.
 
-```text
-?api_key=<key>
-```
+> [!WARNING]
+> Keep CDP URLs containing keys out of logs. Keep Chromium's unauthenticated debugging port (9222 by default) off untrusted networks.
 
-`GET /v1/browser/info?api_key=<key>` returns an address that keeps this parameter, ready to use.
+## Custom images
 
-Chromium's port `9222` has no authentication of its own. Do not expose it outside a trusted network.
-
-## Chromium startup example
-
-For a custom image, install Chromium and manage the process with `supervisord`:
-
-```dockerfile
-RUN apt-get update && \
-    apt-get install -y --no-install-recommends \
-      chromium chromium-sandbox && \
-    rm -rf /var/lib/apt/lists/*
-
-ENV BROWSER_EXECUTABLE_PATH=/usr/bin/chromium
-ENV BROWSER_REMOTE_DEBUGGING_PORT=9222
-```
+Install Chromium, allocate enough space for `/dev/shm`, and verify Chromium sandboxing works. Run Chromium as a non-root user with remote debugging enabled. The command below opens a browser in an existing graphical session. To run without a desktop, add `--headless`.
 
 ```bash
-#!/bin/sh
-exec "${BROWSER_EXECUTABLE_PATH}" \
-  --user-data-dir=/home/sandbox/.config/browser \
-  --remote-debugging-address=127.0.0.1 \
-  --remote-debugging-port="${BROWSER_REMOTE_DEBUGGING_PORT}" \
-  --remote-allow-origins=* \
-  about:blank
+chromium --remote-debugging-address=127.0.0.1 \
+  --remote-debugging-port=9222 \
+  --user-data-dir="$HOME/.config/browser"
 ```
 
-```ini
-[program:chromium]
-command=/usr/local/bin/start-chromium.sh
-environment=DISPLAY=":99",HOME="/home/sandbox",USER="sandbox"
-user=sandbox
-autostart=true
-autorestart=true
-stopsignal=INT
-stdout_logfile=/var/log/chromium.log
-redirect_stderr=true
-```
+## Related documentation
 
-Container deployments also need to allow Chromium's sandbox and give `/dev/shm` enough space.
-
-## Related
-
-- [Browser API](/daemon/basic/browser) — the browser REST API
-- [Browser (CDP) example](/daemon/examples/browser-cdp) — Playwright and Puppeteer examples
+[Playwright and Puppeteer examples](/daemon/examples/browser-cdp) · [Browser API](/daemon/basic/browser) · [Browser guide](/guide/basic/browser) · [File operations](/daemon/basic/file)

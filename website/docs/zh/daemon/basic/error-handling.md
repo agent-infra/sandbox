@@ -1,191 +1,126 @@
 # 错误处理
 
-错误可能出现在四层：HTTP 状态码、统一返回结构、JSON-RPC 的 `error` 对象，以及 MCP `tools/call` 结果中的 `isError` 标记。
+1. 检查 HTTP 状态码。所有接口都可能在返回结果前拒绝请求。
+2. 普通 REST 接口返回 JSON 时，检查 `success`，再读命令退出码、文件错误类型等结果字段。
+3. 下载和截图成功时，直接读取响应字节。
+4. 对于 MCP，先检查顶层 JSON-RPC `error`。`tools/call` 返回 `result` 时，再检查 `result.isError` 和 `result.content`。
 
-通常按以下顺序检查，再看具体 API 的字段：命令看 `status` 和 `exit_code`，文件看 `data.error_type`，代码单元看 `outputs`。流式接口例外：WebSocket 可能在握手成功后才报告错误。
+## 错误分类
 
-## 失败位置
+| 操作 | 如何判断结果 |
+| :-- | :-- |
+| 执行命令 | HTTP 200 时查看 `data.status`。`completed` 时读 `data.exit_code`，非零表示命令失败 |
+| 执行代码 | 异常或超时返回 200 和 `success: false`。查看 `data.status` 和 `data.outputs` 中的错误 |
+| 浏览器 | CDP 不可用时截图和页面操作返回 503。`/v1/browser/info` 仍可能返回 200 和空元数据 |
+| 桌面操作 | 单次输入被拒绝时返回 403。批量操作可能返回 200，用 `data.failed_index` 定位失败项 |
+| 文件下载 | 200 或 206 返回文件字节。失败时检查状态码，包括 404、409 和 416 |
 
-不同 plane 的失败表现并不相同，这是有意设计的。例如，退出码为 `1` 表示命令已经执行，只是命令本身失败；而不存在的文件则根本没有读成功。
+网关按索引激活或关闭浏览器标签页时，索引越界可返回 200 和 `success: false`。独立运行的 `aiod` 找不到目标标签页时返回 404。
 
-| Plane | 操作失败时返回 | 接着读 |
-| --- | --- | --- |
-| 文件，v2 | 表达失败类别的状态码 | `data.error_type`、`data.errno_name` |
-| 文件，v1 | `200` 加 `success: false` | `data.error_type`、`data.errno_name` |
-| Watch | `404`、`400`、`429` 或 `503` | `message` |
-| 命令、终端 | `200` 加 `success: true` | `data.status`，然后 `exit_code` |
-| 代码、Node.js、Jupyter | `200` 加 `success: false` | `data.status`、`outputs[].ename` |
-| 浏览器 | 没有 CDP 是 `503`，选择器匹配不到元素是 `404` | `message` |
-| 桌面 GUI | 没有 worker 是 `503`，操作系统拒绝输入是 `403` | `data.reason` |
-| 下载 | 成功返回原始字节，失败返回状态码 | 状态码 |
-| MCP 工具 | `200`，结果上带 `isError: true` | `content` 里的文本 |
+命令同步等待到达 `timeout` 时可能返回 `running`。长任务可设 `async_mode: true`，再查询结果。原生 Python 或 Node.js 解释器执行代码超时后会重置会话。
 
-- 非零退出码不是传输层错误。例如执行 `exit 3` 时，`POST /v2/commands` 仍返回 `200`、`success: true`、`status: "completed"` 和 `exit_code: 3`。
-- 如果等待时间到了但命令仍在运行，返回 `status: "running"`，而不是超时错误。
-- 代码单元失败时，响应返回 `200` 和 `success: false`，`data.status` 为 `"error"`，错误信息在 `outputs` 的 traceback 中。
-- 不存在的会话或命令 id，在各执行 API 上都返回 `404`。
-  WebSocket 会先以 `101` 完成握手，再发送 `{"type": "error", "data": "Session not found"}` 并关闭连接。监听器的 SSE 流会在建立连接前返回 `404`。
+### 未知 ID
 
-## 返回结构
+| 接口 | 返回结果 |
+| :-- | :-- |
+| `/v1/shell/view`、`/v1/file/watch/{id}/events` | 404。文件事件流尚未打开 |
+| `DELETE /v1/shell/sessions/{id}` | 200，`success: false` |
+| `/v1/shell/ws` | 完成 101 握手后发送 `terminal_session_not_found` 错误帧，然后关闭连接 |
 
-v1 和大多数 v2 接口共用同一个返回结构：
+## 响应结构
 
-```json
-{
-  "success": true,
-  "message": "Operation successful",
-  "data": {},
-  "hint": null
-}
-```
-
-`success: false` 表示 aiod 已理解请求，但操作失败。此时读取 `message`；如果 `hint` 不为空，也一并读取。它不是传输层错误。
+多数 REST JSON 响应包含 `success`、`message` 和 `data`。操作失败时读取 `message`，若有 `hint`，也可查看处理建议。单次桌面操作还在顶层返回 `status` 和 `screenshot`。
 
 ## 校验错误
 
-请求未通过 schema 校验时返回 `422`，每个 plane 都一样：
+收到 422 时，从 `errors[]` 读取 `location`、`message` 和 `type`。例如，请求体缺少 `command` 时，位置为 `["body", "command"]`。
 
-```json
-{
-  "success": false,
-  "message": "Request data validation failed",
-  "data": null,
-  "errors": [
-    {
-      "location": [
-        "body",
-        "command"
-      ],
-      "message": "missing field `command` at line 1 column 2",
-      "type": "value_error.missing"
-    }
-  ]
-}
-```
-
-query 字段使用同一套校验。字段缺失时，`location` 是 `["query", "path"]`；类型错误时，`location` 只有 `["query"]`。
-
-反序列化器会给出错误原因（例如 `invalid digit found in string`），但不会指出具体字段名。
-
-请求体缺失按 `{}` 处理：字段全是可选的路由可以不带 body 调用，带必填字段的路由则返回校验错误。
+缺少查询参数 `path` 时，位置为 `["query", "path"]`。查询参数类型错误时，位置为 `["query"]`。空请求体按 `{}` 校验。
 
 ## 文件错误
 
-文件接口的失败带一个结构化的 `data` 对象，而不是一段 message 文本：
+- 读取不存在的文件返回 200 和 `success: false`。`data.error_type` 为 `not_found`，`data.errno_name` 为 `ENOENT`。
+- `str_replace_editor` 找不到匹配文本时返回 400。`replace` 无匹配时返回 200、`success: true` 和 `data.replaced_count: 0`，执行失败时返回 200 和 `success: false`。
 
-```json
-{
-  "success": false,
-  "message": "Failed to read file: No such file or directory (os error 2)",
-  "data": {
-    "errno": 2,
-    "errno_name": "ENOENT",
-    "error_type": "not_found",
-    "exception_type": "FileNotFoundError",
-    "message": "Failed to read file: No such file or directory (os error 2)",
-    "operation": "read",
-    "path": "/workspace/missing.txt",
-    "retryable": false
-  },
-  "hint": null
-}
-```
-
-`/v2/fs` 和 `/v1/file` 返回相同的 `data` 对象，区别只在外层 HTTP 状态码。
-
-`retryable` 用来区分两类失败：锁被短暂占用等临时性失败，重试可能成功；路径写错等持续性失败，在修正原因前重试不会成功。
-
-`error_type` 与状态码的对应关系见 [File（文件）](/zh/daemon/basic/file#错误处理)。
-
-## HTTP 状态码约定
-
-| 状态码 | 含义 | 典型场景 |
-| --- | --- | --- |
-| `400` | 参数或操作不合法 | `lang` 取值未知、锚点匹配到两处 |
-| `401` | 未携带 key 或 key 无效 | 设置了 `AIO_API_KEY` 时访问任何受保护路由 |
-| `403` | 这次操作被拒绝 | daemon 账户读不了的文件 |
-| `404` | 路由或对象不存在 | 已下线的端点、未知的会话或命令 id |
-| `409` | 目标已存在 | 复制或移动到已存在的路径 |
-| `413` | 请求体过大 | 超过 8 MiB 的 MCP 调用、超过 4 GiB 的 tar body |
-| `422` | 校验失败 | 请求体或 query 字段缺失、类型不对 |
-| `429` | 数量达到上限 | 第 21 个原生代码会话 |
-| `501` | 此 daemon 未实现 | 在 Windows 上调用仅 Linux 的路由 |
-| `503` | 对应能力现在不可用 | 宿主机没有 bash |
-
-这些状态码在不同路由上可能有多种触发原因：
+## HTTP 状态码
 
 | 状态码 | 常见原因 |
-| --- | --- |
-| `400` | 参数或操作不合法：`lang` 取值未知、锚点不唯一，或尝试修改已有会话的 `user` |
-| `403` | 权限不足：daemon 账户无法访问目标路径，或 Windows secure desktop 拒绝模拟输入；后者的响应中 `data.status` 为 `denied` |
-| `422` | 请求参数或文本格式不正确：query 字段缺失或类型错误、不支持的 `language`，或读取非 UTF-8 文件 |
-| `429` | 资源数量超限：第 6 个 kernel 会话、第 21 个原生代码会话，或第 129 个文件监听器 |
-| `501` | 功能不可用：未安装 `ipykernel` 时调用 `/v1/jupyter/*`，或对内嵌 kernel 调用 `interrupt`/`restart` |
-| `503` | 依赖的能力暂不可用或等待超时：没有解释器、computer-use worker 已停止、没有 display，或 `wait` 超时 |
+| :-- | :-- |
+| 400 | 操作参数无效，或终端正忙 |
+| 401 | 已配置 `AIO_API_KEY`，请求缺少有效密钥 |
+| 403 | `Origin` 被拒绝，或操作系统拒绝桌面输入 |
+| 404 | 路由、文件、会话或监听器不存在 |
+| 409 | 下载使用 `change_policy=abort`，文件在下载期间被修改 |
+| 413 | 请求体超限。普通 JSON 上限为 2 MiB，文件写入为 64 MiB，MCP、代码执行和 PowerShell 执行为 8 MiB |
+| 416 | 请求的下载范围无效 |
+| 422 | JSON 语法错误，或字段缺失、类型错误、枚举值无效 |
+| 429 | 并发文件监听器超过 128 个 |
+| 501 | 主机缺少 Jupyter 后端，或内嵌内核不支持请求的操作 |
+| 503 | 解释器、CDP 或桌面服务不可用，或等待文件事件超时 |
 
-## MCP 工具错误
+## MCP 错误
 
-`tools/call` 在工具内部失败时，仍返回正常的 JSON-RPC 结果，只是带有 `isError` 标记。这不是 HTTP 错误：传输成功了，但工具执行失败。
-
-`isError` 包括以下情况：
-
-- 参数缺失或非法，例如 `sandbox_execute_bash` 不带 `cmd` 时返回 `cmd is required`。
-- 文件 API 的任何失败，此时结构化错误对象会作为结果文本返回。
-- CDP 端口无响应时调用 `browser_get_info`，或没有 computer-use worker 时调用 `browser_gui_screenshot`、`browser_gui_execute_action`。
-- 调用 `EXTRA_MCP_SERVERS` 中已停止的上游。此类上游也不会出现在 `tools/list` 中。
-
-名字不存在则属于协议错误：`/mcp` 返回 `200`，响应体是 JSON-RPC 的 `error` 对象，方法名不存在是 `-32601`，工具名不存在是 `-32602`。请求体不是 JSON 则是 `-32700`。
+`/mcp` 的 JSON-RPC 错误码包括 `-32700`（JSON 无效）、`-32601`（未知方法）和 `-32602`（未知工具）。工具执行失败可返回 HTTP 200 和 `result.isError: true`，错误详情在 `result.content`。
 
 ## 客户端处理
 
-返回结构和 plane 自己的执行结果是两层信息，都需要检查。客户端通常只负责处理 `success: false`；退出码和代码单元状态仍需由调用方读取：
+将 `BASE_URL` 设为沙箱地址。如果 Python SDK 解析文件错误响应时抛出 `ValidationError`，可通过 HTTP 读取原始 JSON，检查 `success` 和 `data.error_type`。下方示例用 `httpx` 读取文件响应 JSON，再用 SDK 检查命令和代码的结果。
 
 ```python
+import httpx
 from agent_sandbox import Sandbox
 
-client = Sandbox(base_url="http://127.0.0.1:18091")
+client = Sandbox(base_url=BASE_URL)
+response = httpx.post(
+    f"{BASE_URL}/v1/file/read", json={"file": "/tmp/demo/missing.txt"}
+)
+response.raise_for_status()
+file = response.json()
+if not file["success"]:
+    print(file["data"]["error_type"], file["data"]["retryable"])  # not_found False
 
-missing = client.file.read_file(file="/tmp/demo/missing.txt")
-print(missing.success, missing.data.error_type, missing.data.retryable)
-# False not_found False
-
-command = client.bash.exec(command="exit 3").data
-print(command.status, command.exit_code)
-# completed 3
+run = client.bash.exec(command="exit 3").data
+print(run.status, run.exit_code)  # completed 3
 
 cell = client.code.execute_code(language="python", code="1/0")
-print(cell.success, cell.data.status, cell.data.outputs[0]["ename"])
-# False error ZeroDivisionError
+if not cell.success:
+    print(cell.data.status, cell.data.outputs[0]["ename"])  # error ZeroDivisionError
 ```
 
-同样三次读取的 TypeScript 版本：
+TypeScript SDK 用 `ok` 区分请求成功与失败。进入成功分支后，再检查 `body.success` 和返回数据。
 
 ```ts
 import { SandboxClient } from "@agent-infra/sandbox";
 
-const client = new SandboxClient({ environment: "http://127.0.0.1:18091" });
-
-const missing = await client.file.readFile({ file: "/tmp/demo/missing.txt" });
-const failure = missing.body?.data as any;
-console.log(missing.body?.success, failure.error_type, failure.retryable);
-// false not_found false
+const client = new SandboxClient({ environment: BASE_URL });
+const file = await client.file.readFile({ file: "/tmp/demo/missing.txt" });
+if (!file.ok) throw new Error("File request failed", { cause: file.error });
+const data = file.body.data;
+if (!file.body.success && data && "error_type" in data) {
+  console.log(data.error_type, data.retryable); // not_found false
+}
 
 const run = await client.bash.exec({ command: "exit 3" });
-const command = run.body?.data as any;
-console.log(command.status, command.exit_code);
-// completed 3
+if (!run.ok) throw new Error("Bash request failed", { cause: run.error });
+if (run.body.data) {
+  console.log(run.body.data.status, run.body.data.exit_code); // completed 3
+}
 
 const cell = await client.code.executeCode({ language: "python", code: "1/0" });
-const result = cell.body?.data as any;
-console.log(cell.body?.success, result.status, result.outputs[0].ename);
-// false error ZeroDivisionError
+if (!cell.ok) throw new Error("Code request failed", { cause: cell.error });
+if (!cell.body.success && cell.body.data) {
+  console.log(cell.body.data.status, cell.body.data.outputs?.[0]?.["ename"]);
+}
 ```
 
-遇到 `retryable: true` 或 `503` 可以重试；`429` 则应退避后再试。`400`、`404`、`409` 和 `422` 通常不会自行恢复，直接重试没有意义。
+### 重试
 
-## 相关页面
+| 何时重试 | 处理方式 |
+| :-- | :-- |
+| `data.retryable: true` 或暂时性 503 | 稍后重试。若缺少依赖，先修复配置 |
+| 429 | 延长每次重试的间隔 |
+| 400、401、403、404、409、413、416、422 | 修正请求、权限或资源状态后再试 |
 
-- [File（文件）](/zh/daemon/basic/file) —— 结构化文件错误及其状态码
-- [Commands（命令执行）](/zh/daemon/basic/bash) —— 命令生命周期和退出码
-- [Terminals（PTY 终端）](/zh/daemon/basic/shell) —— 会话和流式接口的失败
-- [鉴权](/zh/daemon/basic/authentication) —— 什么情况返回 `401`
+## 相关文档
+
+[文件操作](/zh/daemon/basic/file#错误处理) · [命令执行](/zh/daemon/basic/bash) · [交互式终端](/zh/daemon/basic/shell) · [鉴权](/zh/daemon/basic/authentication)

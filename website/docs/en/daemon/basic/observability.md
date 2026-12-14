@@ -1,99 +1,83 @@
 # Observability
 
-aiod writes JSON logs to stdout, serves Prometheus metrics on `GET /metrics`, and exports OpenTelemetry traces when an endpoint is configured. Nothing is pushed by default.
+`aiod` writes request logs to stdout and serves Prometheus metrics at `/metrics`. Configure an OTLP endpoint to view OpenTelemetry traces for individual requests.
 
 ## Logs
 
-One JSON line per request on stdout, tagged `HTTP_REQUEST` and carried on the `app.request` target. The payload:
+Each request produces one JSON log line. Find the request by `logid`, then inspect the fields in its `HTTP_REQUEST` message.
 
-| Field | Meaning |
-| --- | --- |
-| `method`, `path`, `route` | The request, and the path template it matched |
-| `status`, `duration_ms` | The HTTP status, and time to answer in milliseconds |
-| `logid`, `client_ip` | The request id, and the caller's address |
-| `success`, `error_kind`, `error_message` | The outcome, and why it failed |
-| `query`, `path_params`, `request`, `response` | What came in and what went back |
-| `trace_id`, `span_id` | Added while trace export is on |
+| Fields | Meaning |
+| :-- | :-- |
+| `method`, `path`, `route` | HTTP method, request path, and matched route template |
+| `status`, `duration_ms` | HTTP status and duration in milliseconds |
+| `logid`, `client_ip` | Request ID and client address |
+| `success`, `error_kind`, `error_message` | Outcome, error type, and error message |
+| `query`, `request`, `response` | Redacted query parameters, request body summary, and response type and length |
+| `trace_id`, `span_id` | Identify the request in a trace when tracing is enabled |
 
-Credentials are redacted before the line is written. A query parameter or body field whose name contains a known marker — `api_key`, `authorization`, `token`, `password`, `secret`, `cookie`, `ticket`, and the rest of that family — is replaced by its length and a short SHA-256, enough to tell two values apart without carrying either:
+Sensitive query parameters and JSON fields are logged with their original length and a short SHA-256 digest. Matching names include those containing `token`, `password`, or `api_key`. In JSON bodies, payload keys such as `command`, `code`, `content`, `env`, and `input` are also redacted.
+
+`request.params.command` contains a redaction flag, the original length, and a digest. This excerpt shows those fields for the command `pwd`.
 
 ```json
 {
-  "path": "/v1/bash/exec",
-  "status": 200,
   "request": {
     "captured": true,
-    "size": 42,
-    "sha256": "9833e0d76731",
     "params": {
-      "command": "echo hi",
-      "password": {
-        "redacted": true,
-        "len": 7,
-        "sha256": "f52fbd32b2b3"
-      }
+      "command": {"redacted": true, "len": 3, "sha256": "a1159e9df367"}
     }
   }
 }
 ```
 
-Only a bounded JSON body is summarized like that: `application/json`, an explicit `Content-Length`, and at most 8 KiB. An upload, a stream, a WebSocket handshake, and anything larger pass through untouched, and the entry says so with `captured: false` and a `reason`. The body still reaches the handler byte for byte.
+Body capture requires `application/json` and a `Content-Length` from 1 byte to 8 KiB. Uploads, streams, WebSocket handshakes, and oversized bodies log `captured: false` with a `reason`.
 
-aiod takes the request id from `x-tt-logid`, `x-logid`, `x-log-id`, or `x-request-id`, and generates one when the request carries none. It answers with the id in `x-tt-logid` and forwards it to computer-use, so one id spans both processes:
+The request ID comes from `x-tt-logid`, `x-logid`, `x-log-id`, or `x-request-id`, in that order. If all are absent, `aiod` generates one. It returns the ID in `x-tt-logid` and forwards it to `computer-use`.
 
-```bash
-curl -sD - -o /dev/null "$BASE_URL/v1/ping" -H "x-tt-logid: my-trace-1" | grep logid
-# x-tt-logid: my-trace-1
-```
-
-| Variable | Default | Effect |
-| --- | --- | --- |
-| `AIO_RUST_LOG_LEVEL` | `info` | Log level, or any `tracing` filter directive such as `aio_daemon=debug,info` |
+`AIO_RUST_LOG_LEVEL` defaults to `info` and accepts filters such as `aio_daemon=debug,info`.
 
 ## Metrics
 
+`GET /metrics` serves metrics in Prometheus text format. Include the API key if one is configured.
+
 ```bash
-curl "$BASE_URL/metrics" -H "Authorization: Bearer <key>"
+curl "$BASE_URL/metrics" -H "Authorization: Bearer $AIO_API_KEY"
 ```
 
-Prometheus text format, rendered on request. `/metrics` requires the API key when one is set. Four series:
-
-| Series | Type | Labels |
-| --- | --- | --- |
+| Metric | Type | Labels |
+| :-- | :-- | :-- |
 | `http_requests_total` | Counter | `method`, `route`, `status` |
-| `http_request_duration_seconds` | Histogram | None; one latency distribution for the process |
+| `http_request_duration_seconds` | Histogram | None. Tracks request duration across the process |
 | `command_exec_total` | Counter | None |
 | `command_exec_duration_seconds` | Histogram | None |
 
-Both histograms share the same buckets, 1 ms to 30 s. A request that matched no route folds into a single `<unmatched>` label, so scanning for endpoints cannot blow up the series count.
+Both histograms use bucket boundaries from 1 ms to 30 s. Unmatched routes use the `<unmatched>` label.
 
-## OpenTelemetry traces
+## Tracing
 
-Off by default. Enable with one variable:
+Tracing is off by default. Set `OTEL_EXPORTER_OTLP_ENDPOINT` to an HTTP collector endpoint reachable from your deployment when starting `aiod` (replace `collector` with your collector host).
 
 ```bash
 OTEL_EXPORTER_OTLP_ENDPOINT=http://collector:4317 aiod start
 ```
 
-| Variable | Default | Effect |
-| --- | --- | --- |
-| `OTEL_EXPORTER_OTLP_ENDPOINT` | unset | Set to enable trace export |
-| `OTEL_EXPORTER_OTLP_PROTOCOL` | `grpc` | `grpc` or `http/protobuf` |
-| `OTEL_EXPORTER_OTLP_HEADERS` | unset | Headers the collector authenticates with |
-| `OTEL_EXPORTER_OTLP_TIMEOUT` | `10000` | Export timeout, in milliseconds |
-| `OTEL_SERVICE_NAME` | `aiod` (`computer-use` on the worker) | Service name on spans |
-| `OTEL_RESOURCE_ATTRIBUTES` | unset | Extra resource attributes |
-| `OTEL_SDK_DISABLED` | unset | `true` keeps export off with an endpoint set |
+| Environment variable | Default | Use |
+| :-- | :-- | :-- |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | Unset | Trace collector endpoint |
+| `OTEL_EXPORTER_OTLP_PROTOCOL` | `grpc` | Accepts `grpc` or `http/protobuf` |
+| `OTEL_EXPORTER_OTLP_HEADERS` | Unset | Collector authentication headers |
+| `OTEL_EXPORTER_OTLP_TIMEOUT` | `10000` | Export timeout in milliseconds |
+| `OTEL_SERVICE_NAME` | `aiod`, or `computer-use` for the desktop worker | Service name shown in traces |
+| `OTEL_RESOURCE_ATTRIBUTES` | Unset | Additional resource attributes |
+| `OTEL_SDK_DISABLED` | Unset | Set to `true` to disable export |
 
-The signal-specific `_TRACES_` spelling of a variable wins over the generic one. Under `http/protobuf` the generic endpoint is a base URL that gets `/v1/traces` appended, while `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` is used as it stands.
+Each request creates a `server` span. `aiod` forwards the trace context to `computer-use`. Open a desktop request trace in Jaeger and expand the `aiod` span to see the child span for its call to `computer-use`.
 
-One span per request (`otel.kind` `server`, with `http.method` and `http.route`). Trace context propagates: a caller's trace continues through the daemon into computer-use.
+Trace-specific `_TRACES_` variables take precedence. With `http/protobuf`, the generic endpoint gains a `/v1/traces` suffix. `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` is used as supplied.
 
-![](/screenshots/aiod-jaeger-trace.png)
+> [!NOTE]
+> The OTLP exporter in `aiod` supports plaintext `http://` connections.
 
-Only plaintext `http://` collectors are supported: no TLS backend is compiled in.
+## Related documentation
 
-## Related
-
-- [Authentication](/daemon/basic/authentication) — the key `/metrics` asks for
-- [Error Handling](/daemon/basic/error-handling) — the statuses `error_kind` reports
+[Authentication](/daemon/basic/authentication) · [Error Handling](/daemon/basic/error-handling)

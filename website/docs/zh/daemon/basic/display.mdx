@@ -1,245 +1,86 @@
-import { ApiV1, ApiV2, UseV2, Tab, Tabs } from '@theme';
+import { Tab, Tabs } from '@theme';
 
-# Computer Use
+# 桌面自动化
 
-`computer-use` 是一个驱动真实桌面的 worker 进程，提供：
+![桌面操作流程](/architecture/aiod-computer-action.svg)
 
-- 鼠标和键盘
-- 截图
-- 剪贴板
-- 窗口列表
-- 无障碍树（accessibility tree）
+`computer-use` 可以截取桌面、操作键鼠和录屏，需运行 `computer-use` 与交互式桌面会话（预构建 `aio-computer` 镜像已内置）。下表的路由都以 `/v2/computer` 开头。
 
-它独立于 `aiod` 运行，可以部署在任何带桌面的主机上，例如：
+| 路由 | 用途 |
+| :-- | :-- |
+| `GET /info` | 查看显示器、分辨率、可用能力和告警 |
+| `GET /screenshot`、`GET /observation` | 单独截图，或同时获取截图和无障碍树 |
+| `POST /actions`、`POST /actions/batch` | 执行单个动作或一组动作 |
+| `GET /cursor`、`GET /clipboard`、`GET /windows` | 读取指针坐标、剪贴板文本或顶层窗口 |
+| `GET /accessibility`、`GET /accessibility/nodes` | 读取无障碍树或查找节点 |
+| `GET /apps`、`POST /apps/*` | 列出、启动或关闭应用，或打开文件和 URL |
+| `POST /wait_for` | 等待窗口、节点或画面变化 |
+| `GET /trace`、`DELETE /trace` | 查看或清除最近的操作记录 |
+| `POST /record`、`/recordings/*` | 控制录屏、查询或下载录像 |
 
-- Ubuntu 桌面
-- 跑 Xvfb 或 Xvnc 的虚拟机
-- 带交互登录会话的 Windows 主机
+## 桌面操作
 
-`aiod` 只代理它的 API，不直接接触桌面。这层进程边界让桌面能力成为可选项：没有桌面时 `aiod` 照常运行，有桌面时通过 `computer-use` 触达。
+### 运行要求
 
-桌面能力只在 v2 提供，路径在 `/v2/computer/*` 下。
+- Linux 需要可访问的 X11 桌面。启动进程应沿用或设置目标会话的 `DISPLAY`；使用 Cookie 鉴权时还需提供对应的 `XAUTHORITY`。
+- Windows 需要在已登录的交互式会话中运行 `computer-use.exe`。登录前 `available` 为 `false`，桌面操作返回 503。`aiod.exe` 可在 Session 0 运行。见 [Windows 支持](/zh/daemon/basic/windows#启动桌面服务)。
 
-| 能力 | 路由 | 说明 |
-|---|---|---|
-| 能力探测 | `GET /v2/computer/info` | display、分辨率、支持哪些操作 |
-| 截图 | `GET /v2/computer/screenshot` | 获取当前桌面截图（PNG） |
-| 动作 | `POST /v2/computer/actions` | 鼠标、键盘、滚动、剪贴板、窗口、节点，单个动作；`?include_screenshot=true` 时响应中包含执行后的桌面截图 |
-| 批量动作 | `POST /v2/computer/actions/batch` | 按顺序执行一批动作 |
-| 指针、剪贴板、窗口 | `GET /v2/computer/cursor`、`/clipboard`、`/windows` | 读取当前状态 |
-| 无障碍树 | `GET /v2/computer/accessibility`、`/accessibility/nodes` | 按 role、name 定位元素 |
-| 录屏 | `POST /v2/computer/record` | `start`、`status`、`stop` |
+### 启动服务
 
-v1 为 1.x 客户端保留两个别名：
-
-- `POST /v1/browser/actions`
-- `POST /v1/display/record`
-
-路由对照见 [从 1.x 迁移](/zh/daemon/start/migration#desktop)。
-
-本页前半部分介绍 agent 工具使用的动作，后半部分介绍用来观察或接管同一个桌面的查看器。
-
-基于 CDP 的页面自动化见 [浏览器 API](/zh/daemon/basic/browser)；完整的桌面任务演示见 [Computer Use 示例](/zh/daemon/examples/computer-use)。
-
-## 面向 agent 的工具
-
-### 连接 daemon 与 worker
-
-worker 监听 `AIO_COMPUTER_USE_LISTEN`（默认 `0.0.0.0:18100`）；`aiod` 通过 `AIO_COMPUTER_USE_URL`（默认 `http://127.0.0.1:18100`）连接它，并代理桌面路由。
-
-worker 没在运行时，computer 路由返回 `503`：
-
-```json
-{
-  "success": false,
-  "message": "computer-use worker is not available",
-  "data": null,
-  "hint": "start computer-use or set AIO_COMPUTER_USE_URL"
-}
-```
-
-![](/architecture/aiod-computer-action.svg)
-
-### 前置条件
-
-**Linux**：需要一个可达的 X11 display。设置 `DISPLAY`；display 需要 cookie 鉴权时再设置 `XAUTHORITY`。`GET /v2/computer/info` 会返回探测到的 `display` 和 `xauthority`。
-
-**Windows**：需要一个交互登录会话。`aiod` 可以作为 Session 0 的 SCM 服务运行，`computer-use` 必须在交互登录会话里，才能看到桌面并注入输入。
-
-### 启动 worker
-
-`computer-use` 随 `aiod` 一起发布，见 [Releases](/zh/daemon/start/releases)。Linux 用安装脚本一并装上：
+在 Linux 上安装 `computer-use`，然后在目标桌面会话的终端中启动服务，沿用该会话的 `DISPLAY` 和 X11 认证设置，并将监听地址限定在本机回环地址。
 
 ```bash
 curl -fsSL https://aio-static.tos-cn-beijing.volces.com/install.sh | AIOD_WITH_COMPUTER_USE=1 sh
+AIO_COMPUTER_USE_LISTEN=127.0.0.1:18100 computer-use
 ```
 
-Windows 下载 `https://aio-static.tos-cn-beijing.volces.com/latest/windows-x86_64/computer-use.exe`。
-
-它没有命令行参数，只读环境变量：`DISPLAY`、`XAUTHORITY` 指定 display，`AIO_COMPUTER_USE_LISTEN` 指定监听地址。
-
-Linux：
+保持服务运行，在另一个终端查询已启动的 aiod。独立部署默认使用端口 18091，预构建镜像使用 8080 网关。
 
 ```bash
-DISPLAY=:99 XAUTHORITY=$HOME/.Xauthority computer-use
-curl -s http://127.0.0.1:8091/v2/computer/info
+export BASE_URL=http://127.0.0.1:18091
+curl -fsS "$BASE_URL/v2/computer/info"
 ```
 
-supervisord（Computer 镜像的写法）：
+### 代理配置
 
-```ini
-[program:computer-use]
-command=/usr/local/bin/computer-use
-environment=DISPLAY=":99",XAUTHORITY="/home/sandbox/.Xauthority",HOME="/home/sandbox",USER="sandbox"
-user=sandbox
-autorestart=true
-stdout_logfile=/var/log/computer-use.log
-redirect_stderr=true
-```
+`AIO_COMPUTER_USE_LISTEN` 设置服务监听地址，默认 `0.0.0.0:18100`；仅本机调用时建议设为 `127.0.0.1:18100`。`aiod` 通过 `AIO_COMPUTER_USE_URL` 连接服务，默认 `http://127.0.0.1:18100`。
 
-Windows：`computer-use.exe` 不能作为服务运行，要注册成登录触发的计划任务，见 [Windows](/zh/daemon/basic/windows#运行-computer-use)。
+将 `AIO_COMPUTER_USE_URL` 设为空字符串、`disabled`、`none`、`off` 或 `false` 可禁用代理，取值不区分大小写。
 
-### 查看当前可用能力
+- 服务不可达或代理已禁用时，`/v2/computer/*` 和 `/v1/browser/actions` 返回 503。
+- 显式禁用后，MCP 的 `tools/list` 会隐藏 `browser_gui_screenshot` 和 `browser_gui_execute_action`，直接调用返回 `-32602`。
 
-<ApiV2>
+### 能力查询
 
-`GET /v2/computer/info` 返回 worker 探测到的 display，以及这个 display 支持的能力：
+`GET /v2/computer/info` 返回 `available`、`screen_resolution`、`displays` 和 `warnings`。要查看整体状态或无障碍后端，读取 `GET /v1/capabilities` 的 `data.computer`。
+
+### 桌面截图
+
+`GET /v2/computer/screenshot` 返回整屏图片，默认格式为 PNG。若只需要浏览器页面，使用 [浏览器截图](/zh/daemon/basic/browser#截图)。
 
 ```bash
-curl "$BASE_URL/v2/computer/info"
+curl -fsS "$BASE_URL/v2/computer/screenshot" -o desktop.png
 ```
 
-`data` 字段：
+| 参数 | 用法 |
+| :-- | :-- |
+| `format`、`quality` | 支持 `png`、`jpeg`、`webp`，后两者可设置画质（1–100，默认 80） |
+| `region`、`scale` | 按 `x,y,width,height` 裁剪后缩放，比例为 0.1–1.0，默认 1.0 |
+| `show_cursor` | Windows 可设为 `true` 以显示指针 |
 
-- `available` —— worker 是否连上了 display
-- `display` —— worker 找到的 display
-- `xauthority` —— worker 找到的 `XAUTHORITY`
-- `screen_resolution` —— `{width, height}`
-- `capabilities` —— `{screenshot, actions, clipboard, recording}`
-- `warnings` —— 探测过程中发现的问题
+### 桌面动作
 
-</ApiV2>
-
-<ApiV1>
-
-v1 没有桌面 info 路由。这个 plane 的状态由沙箱能力探测报告：
-
-```bash
-curl "$BASE_URL/v1/capabilities"
-```
-
-`data.computer` 字段：
-
-- `status` —— `ready`、`degraded` 或 `absent`
-- `display`、`resolution` —— worker 找到的显示环境
-- `screenshot`、`actions`、`clipboard`、`recording`、`accessibility` —— 每项操作一个标志位
-- `accessibility_backend` —— `atspi`、`uia`，没有编译进后端时是 `null`
-- `provider`、`missing`、`warnings` —— 能力来源，以及缺了什么
-
-worker 没在运行时，响应如下：
-
-```json
-{
-  "status": "absent",
-  "provider": null,
-  "display": null,
-  "screenshot": false,
-  "actions": false,
-  "clipboard": false,
-  "recording": false,
-  "accessibility": false,
-  "accessibility_backend": null,
-  "resolution": {
-    "width": null,
-    "height": null
-  },
-  "missing": [
-    "computer-use"
-  ],
-  "warnings": [
-    "computer-use worker probe failed: error sending request for url (http://127.0.0.1:18100/capabilities)"
-  ]
-}
-```
-
-<UseV2 when={'worker 的可用性和它找到的 XAUTHORITY'} route="GET /v2/computer/info" />
-
-</ApiV1>
-
-### 截图
-
-<ApiV2>
-
-响应体就是图片本身：
-
-```bash
-curl "$BASE_URL/v2/computer/screenshot" -o desktop.png
-```
-
-获取当前桌面截图（PNG），包含所有窗口、任务栏、对话框。响应头带上尺寸 —— `x-image-width`、`x-image-height`、`x-screen-width`、`x-screen-height`。
-
-</ApiV2>
-
-<ApiV1>
-
-v1 没有单独的桌面截图路由。用动作接口返回的截图；如果只想截图，可以发一个不改变桌面状态的 `WAIT` 动作：
-
-```bash
-curl -X POST "$BASE_URL/v1/browser/actions?include_screenshot=true" \
-  -H "Content-Type: application/json" \
-  -d '{"action_type": "WAIT", "duration": 0.5}'
-```
-
-响应里的 `screenshot` 是桌面截图，格式为 base64 PNG。
-
-Python SDK 不会为该路由附加查询参数，因此需要直接发 HTTP 请求。`GET /v1/browser/screenshot` 截取的是浏览器页面，不是整个桌面。
-
-<UseV2 when={'不附带动作、直接取到 PNG 响应体'} route="GET /v2/computer/screenshot" />
-
-</ApiV1>
-
-### 执行动作
-
-每次请求执行一个动作，坐标是屏幕坐标。加 `?include_screenshot=true` 可以把观察步并入动作步，响应里会多一张执行后的桌面截图：
-
-<ApiV2>
-
-```bash
-curl -X POST "$BASE_URL/v2/computer/actions" \
-  -H "Content-Type: application/json" \
-  -d '{"action_type": "CLICK", "x": 640, "y": 400}'
-
-curl -X POST "$BASE_URL/v2/computer/actions?include_screenshot=true" \
-  -H "Content-Type: application/json" \
-  -d '{"action_type": "SCROLL", "dx": 0, "dy": -3}'
-```
-
-</ApiV2>
-
-<ApiV1>
-
-```bash
-curl -X POST "$BASE_URL/v1/browser/actions" \
-  -H "Content-Type: application/json" \
-  -d '{"action_type": "CLICK", "x": 640, "y": 400}'
-
-curl -X POST "$BASE_URL/v1/browser/actions?include_screenshot=true" \
-  -H "Content-Type: application/json" \
-  -d '{"action_type": "SCROLL", "dx": 0, "dy": -3}'
-```
-
-别名和 v2 路由是同一个 handler：请求体相同，响应相同。
-
-Python SDK 每次发一个带类型的动作：
+`POST /v2/computer/actions` 每次执行一个动作，兼容路径是 `POST /v1/browser/actions`。两个接口均支持 29 种动作。1.x SDK 通过兼容路径发送键鼠和 `WAIT` 动作。
 
 <Tabs groupId="sdk-lang">
 <Tab label="Python">
 
 ```python
+import os
 from agent_sandbox import Sandbox
 from agent_sandbox.browser.types.action import Action_Click
 
-client = Sandbox(base_url="http://127.0.0.1:18091")
+client = Sandbox(base_url=os.environ["BASE_URL"])
 client.browser.execute_action(request=Action_Click(x=640, y=400))
 ```
 
@@ -249,242 +90,112 @@ client.browser.execute_action(request=Action_Click(x=640, y=400))
 ```ts
 import { SandboxClient } from "@agent-infra/sandbox";
 
-const client = new SandboxClient({ environment: "http://127.0.0.1:18091" });
+const BASE_URL = process.env.BASE_URL ?? "http://127.0.0.1:18091";
+const client = new SandboxClient({ environment: BASE_URL });
 await client.browser.executeAction({ action_type: "CLICK", x: 640, y: 400 });
 ```
 
 </Tab>
 </Tabs>
 
-它的动作联合类型覆盖鼠标、键盘和 `WAIT`。下面列出的剪贴板、窗口和节点动作要在同一个路由上走 HTTP，动作后截图也一样。
+| 常用动作 | 参数与行为 |
+| :-- | :-- |
+| `CLICK`、`DOUBLE_CLICK`、`DRAG_TO` | 使用屏幕坐标 `x`、`y`，`CLICK` 也可改用 `node_id` |
+| `SCROLL` | `dx` 和 `dy` 分别控制水平和垂直滚动，每轴 -100 至 100 格 |
+| `TYPING` | `text` 为输入文本，Linux X11 默认经剪贴板粘贴非 ASCII 文本，Windows 直接输入 Unicode |
+| `PRESS`、`HOTKEY` | 单键用 `key`，组合键用 `keys`，如 `["ctrl", "l"]` |
+| `WAIT` | `duration` 以秒为单位，单次最多 10 秒 |
 
-</ApiV1>
-
-v1 和 v2 的动作请求体相同，例如点击屏幕坐标 `(640, 400)`：
-
-```json
-{
-  "action_type": "CLICK",
-  "x": 640,
-  "y": 400
-}
-```
-
-请求体直接描述动作，`action_type` 决定执行哪一种：
-
-| `action_type` | 必需参数 | 可选参数 |
-| --- | --- | --- |
-| `MOVE_TO` | `x`、`y` | —— |
-| `MOVE_REL` | `x_offset`、`y_offset` | —— |
-| `CLICK` | —— | `x`、`y`、`button`、`num_clicks` |
-| `RIGHT_CLICK` | —— | `x`、`y` |
-| `DOUBLE_CLICK` | —— | `x`、`y` |
-| `MOUSE_DOWN` | —— | `button` |
-| `MOUSE_UP` | —— | `button` |
-| `DRAG_TO` | `x`、`y` | —— |
-| `DRAG_REL` | `x_offset`、`y_offset` | —— |
-| `SCROLL` | —— | `dx`、`dy` |
-| `TYPING` | `text` | `use_clipboard` |
-| `PRESS` | `key` | —— |
-| `KEY_DOWN` | `key` | —— |
-| `KEY_UP` | `key` | —— |
-| `HOTKEY` | `keys` | —— |
-| `WAIT` | `duration` | —— |
-| `SET_CLIPBOARD` | `text` | —— |
-| `WINDOW_ACTIVATE` | `window_id` | —— |
-| `WINDOW_MINIMIZE` | `window_id` | —— |
-| `NODE_FOCUS` | `node_id` | —— |
-| `NODE_INVOKE` | `node_id` | `action` |
-| `NODE_SET_VALUE` | `node_id`、`value` | —— |
-
-- `duration` 单位是秒；`keys` 是一个列表，复制是 `["ctrl", "c"]`。
-- `window_id` 来自窗口列表，`node_id` 来自无障碍树，两者见下文。
-- 两条限制对每个动作都成立，单发和批量一样：单个 `WAIT` 最长 10 秒，单个 `SCROLL` 每个方向最多 100 格。
-- `TYPING` 对 ASCII 文本直接按键输入；含其他字符的文本走剪贴板（`use_clipboard`，默认 `true`），会覆盖剪贴板原有内容；`use_clipboard: false` 时这类文本返回 400，因为按键输入会丢字。剪贴板里的文本用 Shift+Insert 粘贴，终端和 GTK、Chromium 窗口都接受这个组合键。
-- `PRESS`、`HOTKEY`、`TYPING` 成功只表示输入已送到焦点窗口，不表示应用已经响应。用截图确认结果。
-- 每种类型的完整 schema 见 [API 参考](/zh/daemon/api)。
-
-响应包含 `status` 和 `action_performed`。请求动作后的截图时，响应里还会多一张 base64 PNG。
-
-如果截图失败，响应会在动作结果旁返回 `screenshot_error`，但不会让整个请求失败；动作本身已经执行。
-
-Windows 的安全桌面（UAC 弹窗、锁屏）会拒绝输入，见 [Windows](/zh/daemon/basic/windows)。
+要确认操作结果，可加 `?include_screenshot=true` 获取操作后的 Base64 PNG。动作成功但截图失败时，查看 `screenshot_error`。Windows 锁屏或 UAC 安全桌面拒绝单个输入动作时返回 403。
 
 #### 批量动作
 
-<ApiV2>
-
-一个请求按顺序执行一批动作。执行期间，其他调用不能操作桌面：
-
-```bash
-curl -X POST "$BASE_URL/v2/computer/actions/batch" \
-  -H "Content-Type: application/json" \
-  -d '{"include_screenshot": true,
-       "actions": [
-         {"action_type": "HOTKEY", "keys": ["ctrl", "l"]},
-         {"action_type": "TYPING", "text": "example.com"},
-         {"action_type": "PRESS", "key": "enter"}
-       ]}'
-```
-
-这个路由里的 `include_screenshot` 是 body 字段，不是查询参数。
-
-每批最多 50 个动作，所有 `WAIT` 加起来最多 20 秒。
-
-`data` 字段：
-
-- `performed` —— 已执行的动作，按顺序
-- `failed_index`、`error` —— 哪个动作中断了这批，以及原因；它之前的都执行了
-- `status`、`reason` —— 主机拒绝输入时是 `denied` 和机器可读的原因
-- `screenshot`、`screenshot_error` —— 最后一个执行到的动作之后的那一帧
-
-</ApiV2>
-
-<ApiV1>
-
-<UseV2 when={'一串动作中间不被其他调用插入'} route="POST /v2/computer/actions/batch" />
-
-</ApiV1>
-
-### 执行自动化脚本
-
-桌面就是一个普通的 X display，每条命令都带着 `DISPLAY`，所以直接操作屏幕的脚本可以通过 `POST /v2/commands`（v1 为 `/v1/bash/exec`）跑在上面这些动作所用的同一个桌面上。Computer 镜像自带 `xdotool`；pyautogui 用 `pip install pyautogui` 装一次即可：
-
-```python
-sb = Aio(BASE_URL)  # 示例首页定义的 helper
-sb.post("/v2/commands", command="pip install --quiet pyautogui", timeout=280)
-sb.post("/v2/commands", command='''python3 - <<'EOF'
-import pyautogui
-pyautogui.moveTo(320, 240)
-pyautogui.click()
-pyautogui.write("hello")
-pyautogui.screenshot("/tmp/desk.png")
-EOF''')
-print(sb.get("/v2/computer/cursor"))   # {'x': 320, 'y': 240}
-```
-
-### 读取指针、剪贴板、窗口列表
-
-<ApiV2>
-
-| 端点 | 返回 | 说明 |
-| --- | --- | --- |
-| `GET /v2/computer/cursor` | 当前指针位置 | 屏幕坐标 |
-| `GET /v2/computer/clipboard` | 剪贴板文本 | 读取超时 5 秒，上限 1 MiB |
-| `GET /v2/computer/windows` | 顶层窗口列表 | xdotool 路径下最多 200 个 |
-
-窗口列表结构：
-
-```
-{snapshot_id, windows: [{window_id, title, process_id, bounds, minimized}]}
-```
-
-`window_id` 是原生窗口句柄，不是列表序号。窗口存在期间一直有效；对已关闭窗口的操作会失败，不会误操作后来复用同一位置的窗口。
-
-</ApiV2>
-
-<ApiV1>
-
-<UseV2 when={'窗口列表、指针位置或剪贴板文本'} route="GET /v2/computer/windows" />
-
-</ApiV1>
-
-### 通过无障碍树操作
-
-<ApiV2>
-
-两个路由：
-
-- `GET /v2/computer/accessibility` —— 返回整棵无障碍树。
-- `GET /v2/computer/accessibility/nodes` —— 在整棵树上做扁平搜索。
-
-两者都支持 `?role=button&name=Sign+in` 这类查询参数，字段相同：
-
-| 字段 | 取值 | 含义 |
-| --- | --- | --- |
-| `scope` | `foreground`（默认）、`desktop` | 只看活动窗口，还是遍历所有顶层窗口 |
-| `role`、`name` | string | 只保留匹配的部分 |
-| `match` | `substring`（默认）、`exact`、`regex` | `role` 和 `name` 的比较方式 |
-| `states` | 逗号分隔 | 节点必须同时具备的状态（`enabled,showing`） |
-| `include_offscreen` | boolean，默认关 | 包含后端标记为屏幕外的节点 |
-| `max_depth` | 1–64，默认 32 | 最大深度 |
-| `max_nodes` | 1–20000，默认 5000 | 最大节点数 |
-| `timeout_ms` | 100–60000，默认 5000 | 遍历超时 |
-| `limit` | 1–1000，默认 50 | 仅 `nodes`：最多返回多少节点 |
-
-超出范围的值会被限制在允许区间内，不会报错。`role` 和 `name` 在所有匹配模式下都不区分大小写。
-
-`truncated` 表示结果达到了上限，没找到某个节点不代表它不存在。只有 `nodes` 支持 `?node_id=`；传入后解析单个句柄，忽略其他搜索参数。
-
-`node_id` 在元素存在期间有效，跨快照也有效。窗口关闭或应用重启后元素消失，再用这个 id 会返回 `404`。
-
-每个返回节点带 `node_id`、`role`、`name`，以及 `bounds`、`states`、`value` 和 `actions`（该元素声明支持的动作名）：
+将以下请求体发给 `POST /v2/computer/actions/batch`。每批最多 50 个动作，`WAIT` 累计最多 20 秒。批量截图由请求体中的 `include_screenshot` 控制。
 
 ```json
 {
-  "node_id": "a::1.30:/org/a11y/atspi/accessible/247",
-  "role": "link",
-  "name": "Open the report"
+  "actions": [
+    {"action_type": "HOTKEY", "keys": ["ctrl", "l"]},
+    {"action_type": "TYPING", "text": "example.com"},
+    {"action_type": "PRESS", "key": "enter"}
+  ],
+  "include_screenshot": true
 }
 ```
 
-把 `node_id` 填进动作请求体，就按元素操作，不用像素坐标：
+批处理非原子。动作依次执行，失败即停，已执行的动作保留。
+
+即使 HTTP 返回 200，也要检查 `data.failed_index`。非空值是首个失败动作的下标，从 0 开始。失败原因见 `data.error`，被拒绝的动作另见 `data.status` 和 `data.reason`。
+
+### 联合观测
+
+`GET /v2/computer/observation` 默认返回桌面截图和前台窗口的无障碍树。用 `include=image` 或 `include=ui` 单独读取其中一项，用 `scope=desktop` 查看所有顶层窗口。
+
+| `data` 字段 | 内容 |
+| :-- | :-- |
+| `snapshot_id` | 与 `node_id` 一起传入，校验快照是否仍有效且包含该节点 |
+| `screen`、`image` | 屏幕信息和截图，`image` 包含 `width`、`height` 和 `png_base64` |
+| `ui` | `windows` 和 `nodes` 列出窗口和节点，`truncated` 表示结果是否截断 |
+| `captured_at` | 截图时间 `image_ms` 和无障碍树采集时间 `ui_start_ms`、`ui_end_ms` |
+| `errors` | 采集失败的 `channel` 及其 `reason` |
+
+部分采集成功时返回 200，可使用已返回的结果。请求的通道全部失败时返回 503，参数无效返回 400，队列已满返回 429。
+
+无障碍树默认最多返回 1000 个节点（`max_nodes`），每个节点最多 512 个字符（`max_text_chars`），采集超时为 5000 毫秒（`timeout_ms`）。
+
+### 无障碍树
+
+`GET /v2/computer/accessibility` 默认读取前台窗口。`GET /v2/computer/accessibility/nodes` 可按 `role`、`name` 或 `states` 筛选，或用 `node_id` 精确查找节点。Windows 使用 UIA。
+
+> [!NOTE]
+> Linux 使用 AT-SPI2，需要 `at-spi2-core`、会话 D-Bus（`DBUS_SESSION_BUS_ADDRESS`）和应用提供的无障碍树。Chromium 和 Electron 需启用 `--force-renderer-accessibility`。`aio-computer` 已完成这些配置。
+
+使用返回的 `node_id` 执行 `CLICK`、`NODE_FOCUS`、`NODE_INVOKE` 或 `NODE_SET_VALUE`。节点消失时查询返回 404，后端不可用时返回 501。
+
+### 状态读取
+
+`GET /v2/computer/windows` 返回顶层窗口的 `window_id`、`title`、`process_id` 和 `bounds`。用 `window_id` 激活、移动、调整大小或关闭窗口。
+
+### 应用管理
+
+`GET /v2/computer/apps` 列出应用。以下操作中，每个请求只选一个目标参数。
+
+| 路由 | 目标参数 |
+| :-- | :-- |
+| `POST /v2/computer/apps/launch` | `app_id` 或 `executable`，可用 `wait_for_window_ms` 等待应用窗口 |
+| `POST /v2/computer/apps/close` | `pid` 或 `app_id` |
+| `POST /v2/computer/apps/open` | `path` 或 `url` |
+
+### 条件等待
+
+`POST /v2/computer/wait_for` 可等待窗口、节点、前台窗口标题变化或画面稳定。以下请求体等待标题含 `Terminal` 的窗口出现。
 
 ```json
-{
-  "action_type": "NODE_INVOKE",
-  "node_id": "a::1.30:/org/a11y/atspi/accessible/247"
-}
+{"condition": "window_appeared", "title": "Terminal", "timeout_ms": 5000}
 ```
 
-三种节点动作：
+超时也返回 HTTP 200。检查 `data.matched` 和 `data.timed_out` 判断是否满足条件。
 
-- `NODE_INVOKE` 不带 `action` 时执行节点的第一个动作；带 `action` 时执行指定的那个。元素没有声明该动作会返回 `409`，并列出已声明的动作。
-- `NODE_FOCUS` 只把焦点移到元素上，之后可以用 `TYPING` 输入。
-- `NODE_SET_VALUE` 需要 `value`，写入元素的文本或数值；元素两者都没有时返回 `409`。
+### 自定义脚本
 
-</ApiV2>
+Linux 镜像中的命令默认继承 `DISPLAY`，可用 `POST /v1/bash/exec` 运行 `xdotool` 或 `pyautogui` 操作同一桌面。
 
-<ApiV1>
+### 执行轨迹
 
-<UseV2 when={'按 role 和 name 定位元素、而不是用像素坐标操作'} route="GET /v2/computer/accessibility/nodes" />
-
-</ApiV1>
-
-后端按平台提供：Windows 用系统自带的 UI Automation（UIA），无需安装；Linux 用 AT-SPI2（[文档](https://docs.gtk.org/atspi2/)）。
-
-Linux 上要让桌面能被读成一棵树，需要三件事：
-
-1. 安装 `at-spi2-core`，它提供 `org.a11y.Bus` 这个 D-Bus 服务和总线启动器。
-2. 有一条会话 D-Bus，worker 通过 `DBUS_SESSION_BUS_ADDRESS` 找到它。
-3. 应用自己暴露树。GTK 和 Qt 应用默认暴露；Chromium 和 Electron 要用 `--force-renderer-accessibility` 启动。
-
-Computer 镜像已装好 `at-spi2-core`、拉起会话 D-Bus，并用这个参数启动 Chromium。
-
-错误码：
-
-| 状态码 | 说明 |
-| --- | --- |
-| `501` | 没有可用的后端：平台尚未实现，或者上面第 1、2 条没满足。重试不会改变结果 |
-| `503` | 后端存在，但当前读不到，例如没有交互桌面，或者没有获得焦点的窗口 |
+`GET /v2/computer/trace` 最多保留最近 200 条操作摘要。用 `limit` 限制返回条数，用 `DELETE /v2/computer/trace` 清空记录。
 
 ### 录屏
 
-<ApiV2>
-
-`POST /v2/computer/record` 基于 ffmpeg 录制，提供 `start`、`status`、`stop` 三个动作。
-
-</ApiV2>
-
-<ApiV1>
-
-`POST /v1/display/record` 提供同样的能力：`action` 取 `start`、`status` 或 `stop`。Python SDK 支持该路由的全部参数：
+`POST /v2/computer/record`（兼容路径 `POST /v1/display/record`）接受 `start`、`status` 和 `stop`，同一时间只能录制一个视频。以下示例复用桌面动作示例中的 `client`，在开始和停止之间等待 2 秒，让 ffmpeg 采集画面。
 
 <Tabs groupId="sdk-lang">
 <Tab label="Python">
 
 ```python
-client.display.record(action="start", save_path="/workspace/recordings/session.mp4")
+import time
+
+client.display.record(action="start", save_path="/tmp/session.mp4")
+time.sleep(2)
 client.display.record(action="stop")
 ```
 
@@ -492,83 +203,47 @@ client.display.record(action="stop")
 <Tab label="TypeScript">
 
 ```ts
-await client.display.record({
-  action: "start",
-  save_path: "/workspace/recordings/session.mp4",
-});
+await client.display.record({ action: "start", save_path: "/tmp/session.mp4" });
+await new Promise((resolve) => setTimeout(resolve, 2000));
 await client.display.record({ action: "stop" });
 ```
 
 </Tab>
 </Tabs>
 
-</ApiV1>
+> [!WARNING]
+> 销毁实例前先停止录屏，否则 MP4 文件可能不完整、无法播放。
 
-录制基于 ffmpeg，一次只能跑一个录制任务。`start` 接受这些采集参数：
+`start` 默认以 30 fps、CRF 30 录制，`max_duration` 默认为 60 秒，最长 600 秒。省略 `save_path` 时，录像保存在临时目录。
 
-| 参数 | 范围 | 默认值 |
-| --- | --- | --- |
-| `fps` | 1–60 | 30 |
-| `crf` | 0–51（越低画质越好） | 30 |
-| `max_duration` | 最长 600 秒 | 60 |
-| `width`、`height` | 像素 | 探测到的屏幕分辨率 |
+| 路由 | 用途 |
+| :-- | :-- |
+| `GET /v2/computer/recordings` | 列出最多 50 条录像记录 |
+| `GET /v2/computer/recordings/{id}` | 查看单条录像记录 |
+| `GET /v2/computer/recordings/{id}/download` | 下载 MP4 文件 |
+| `DELETE /v2/computer/recordings/{id}` | 删除记录和录像文件 |
 
-`save_path` 可以省略。省略时，文件写入临时目录，文件名为 `recording_<timestamp>.mp4`。
+### 直连桌面服务
 
-父目录不存在时会自动创建；worker 无法写入目标目录时返回 `400`。
+直连 `computer-use` 时，可用 `GET /healthz` 检查服务，或用 `GET /openapi.json` 查看接口。设置 API Key 后，`GET /capabilities` 和 `GET /metrics` 需要鉴权。
 
-`data` 字段：
+## 人工接管
 
-- `status` —— `recording`、`stopped` 或 `idle`
-- `duration` —— 已录制的秒数
-- `save_path` —— 文件写到了哪里
-- `file_size_bytes` —— 停止之后的文件大小
+![人工接管查看器](/architecture/aiod-human-in-loop.svg)
 
-把录像存到 [文件 API](/zh/daemon/basic/file) 能取到的路径下。销毁宿主前先停止录制，这样文件才完整可播放。
+需要登录或输入验证码时，可通过 8080 网关打开 noVNC 接管桌面。完成后，智能体可在同一会话中继续操作。
 
-### 直接访问 worker API
+> [!NOTE]
+> 以下查看器随预构建镜像提供。独立部署的 aiod 在这些路径返回 404。
 
-`computer-use` 也能不经 `aiod` 直接被访问：
+| 查看器 | 网关路径 | 用途 |
+| :-- | :-- | :-- |
+| noVNC | `/vnc/index.html` | 查看和操作同一 X11 桌面 |
+| DevTools | `/browser-ui`、`/cdp/devtools/*` | 检查智能体使用的 Chromium 页面 |
+| WebShell | `/terminal?session_id=…` | 打开 `GET /v1/shell/terminal-url` 返回的终端链接 |
+| code-server | `/code-server/` | 浏览器 IDE，设置 `DISABLE_CODE_SERVER=false` 开启 |
+| JupyterLab | `/jupyter` | Notebook，设置 `DISABLE_JUPYTER=false` 开启 |
 
-| 路由 | 作用 | 说明 |
-| --- | --- | --- |
-| `GET /healthz` | 存活探测 | 公开 |
-| `GET /capabilities` | 桌面能力探测 | `schema_version` 1；设置了 API key 时需要携带 |
-| `GET /openapi.json` | worker 自己的接口契约 | 公开 |
-| `GET /metrics` | Prometheus 文本 | 设置了 API key 时需要携带 |
+## 相关文档
 
-单独部署或给 worker 做健康检查时有用。
-
-## Human in the loop
-
-人可以进入 agent 正在驱动的终端、浏览器或桌面，查看运行过程，也可以接手登录或验证码，再把控制权交回去。
-
-daemon 不需要为此改变配置。预构建镜像通过网关提供这些查看器，每个查看器都连接到 agent 已经在使用的对象：
-
-![](/architecture/aiod-human-in-loop.svg)
-
-| 查看器 | 镜像上的路径 | 显示什么 |
-| --- | --- | --- |
-| noVNC | `/vnc/index.html` | worker 驱动的 X display；可观察，也可接管 |
-| DevTools | `/browser-ui`、`/cdp/devtools/*` | Chromium 的标签页，走 agent 在用的同一个 CDP |
-| WebShell | `/terminal?session_id=…` | 一个 PTY 会话；链接由 `GET /v1/shell/terminal-url` 生成 |
-| code-server | `/code-server/` | 同一个文件系统上的 IDE；默认关闭，`DISABLE_CODE_SERVER=false` 打开 |
-| JupyterLab | `/jupyter` | 同一个文件系统上的 notebook；默认关闭，`DISABLE_JUPYTER=false` 打开 |
-
-Xvnc 同时是 X server 和 VNC server。人的点击直接作用于 display，worker 会在下一次截图中看到结果。
-
-daemon 只提供 API；单独运行的 `aiod` 对这些查看器路径都返回 `404`。
-
-预构建镜像已经配置好这些组件。
-
-AIO 镜像在 `DISPLAY=:99.0` 上运行 Xvnc、openbox 和 Chromium，并提供 noVNC、DevTools 和 WebShell。
-
-Computer 镜像在此基础上设置 `AIO_DESKTOP=xfce`。
-
-XFCE 会话接管 display，`computer-use` worker 和 `aiod` 一起启动。会话 D-Bus 为 AT-SPI 提供支持，Chromium 使用 `--force-renderer-accessibility`，因此标签页内容会出现在无障碍树中。
-
-## 相关页面
-
-- [Computer Use 示例](/zh/daemon/examples/computer-use) —— 一次完整的验证过程：导航、通过无障碍树点链接、观察结果
-- [浏览器 API](/zh/daemon/basic/browser) —— 基于 CDP 的页面自动化
-- [文件操作](/zh/daemon/basic/file) —— 取回录像与下载
+[桌面自动化示例](/zh/daemon/examples/computer-use) · [文件操作](/zh/daemon/basic/file) · [旧版路由迁移](/zh/daemon/start/migration#desktop)

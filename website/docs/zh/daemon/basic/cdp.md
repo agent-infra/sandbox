@@ -1,128 +1,77 @@
 # CDP 接入
 
-aiod 通过 CDP（Chrome DevTools Protocol，Chrome 开发者工具协议）连接已经启动的 Chromium。
+![CDP 连接流程](/architecture/aiod-cdp-connect.svg)
 
-如果要让外部客户端连接，还需要在 aiod 前配置反向代理，把 Chromium 的 `9222` 端口映射到公开地址。
+通过 Chrome DevTools Protocol（CDP），可以用 Playwright、Puppeteer 或 DevTools 操作沙箱中的 Chromium。
 
-## aiod 负责什么
+## 预构建镜像
 
-aiod 连接 `BROWSER_REMOTE_DEBUGGING_HOST:PORT`，默认是 `127.0.0.1:9222`。
+通过 8080 网关获取浏览器的 WebSocket 地址。
 
-响应 `GET /v1/browser/info`，返回客户端连接 Chromium 所需的 `cdp_url`。如果服务经过反向代理，地址会使用代理后的公开地址。
+| 镜像 | 查询入口 | 地址字段 |
+| :-- | :-- | :-- |
+| Linux | `GET /v1/browser/info` | `data.cdp_url` |
+| Windows | `GET /cdp/json/version` | `webSocketDebuggerUrl` |
 
-aiod 不提供 `/cdp/*`，这部分由反向代理负责。
+Linux 网关还提供 `/cdp` 直连入口。用 `/cdp/json` 或 `/cdp/json/list` 查看页面，`/cdp/json/version` 查看浏览器信息，`/cdp/devtools/*` 连接指定目标。
 
-## nginx 配置
+连接前，先确认 Chromium 已运行，或所用网关支持在首次 CDP 连接时启动它。在桌面镜像中也可从 Browser 启动器打开 Chromium。Windows 镜像提供 `/cdp/*`，没有 `/v1/browser/info`。见 [Windows 支持](/zh/daemon/basic/windows#浏览器连接)。
 
-预构建镜像已经通过 nginx 配置好 CDP 路由，关键配置如下：
+## 连接浏览器
 
-```nginx
-location /cdp/json/ {
-    add_header Access-Control-Allow-Origin "*" always;
-    add_header Access-Control-Allow-Methods "GET, PUT, OPTIONS" always;
-    add_header Access-Control-Allow-Headers "*" always;
-    if ($request_method = OPTIONS) {
-        return 204;
-    }
+将返回的地址传给 Playwright 的 `connect_over_cdp` 或 Puppeteer 的 `browserWSEndpoint`。以下示例连接预构建 Linux 镜像并读取已打开的页面标题。
 
-    rewrite ^/cdp(/.*)$ $1 break;
-    proxy_pass http://127.0.0.1:9222;
-    proxy_set_header Host 127.0.0.1:9222;
-    proxy_set_header Accept-Encoding "";
-    sub_filter_types application/json;
-    sub_filter_once off;
-    sub_filter 'ws://127.0.0.1:9222/' '$cdp_scheme://$cdp_host$cdp_prefix/cdp/';
-    sub_filter 'ws=127.0.0.1:9222/' 'ws=$cdp_host$cdp_prefix/cdp/';
-}
+```python
+from agent_sandbox import Sandbox
+from playwright.sync_api import sync_playwright
 
-location ~ ^/cdp/devtools/ {
-    rewrite ^/cdp(/.*)$ $1 break;
-    proxy_pass http://127.0.0.1:9222;
-    proxy_http_version 1.1;
-    proxy_set_header Upgrade $http_upgrade;
-    proxy_set_header Connection $connection_upgrade;
-}
+client = Sandbox(base_url="http://127.0.0.1:8080")
+cdp_url = client.browser.get_info().data.cdp_url
+
+with sync_playwright() as p:
+    browser = p.chromium.connect_over_cdp(cdp_url)
+    for page in browser.contexts[0].pages:
+        print(page.title())
 ```
 
-第一段处理 Chromium 返回的连接信息，并将地址改成公开地址；第二段转发 DevTools 的 WebSocket 连接。
+## 独立部署
 
-Chromium 的调试端口不返回 CORS 响应头，网页从其他源读取 `/cdp/json/*` 会被浏览器拦截，所以这里由网关补上。WebSocket 不受同源策略限制，第二段不需要。
+先启动 Chromium 并开启远程调试。本机客户端可直接连接本地调试端点（默认 `127.0.0.1:9222`）。`aiod` 默认也连接该地址，不会启动 Chromium 或代理 `/cdp/*`。
 
-`$cdp_scheme`、`$cdp_host` 和 `$cdp_prefix` 根据 `X-Forwarded-*` 请求头生成，因此即使前面还有其他代理或路径前缀，返回的 `cdp_url` 也能保持正确。
+若需通过网关或反向代理提供 `/cdp/*` 入口（例如供其他主机的客户端访问），按以下步骤配置。预构建镜像已包含该代理。
 
-## 没有 nginx 时
+1. 转发 `/cdp/json/*`，将响应中的调试地址改为客户端可访问的地址。
+2. 为 `/cdp/devtools/*` 转发 WebSocket，保留 `Upgrade` 和 `Connection` 请求头。
+3. 设置 `X-Forwarded-Host`、`X-Forwarded-Proto` 和可选的 `X-Forwarded-Prefix`。使用 HTTPS 时，确认返回 `wss://` 地址。
 
-如果不使用镜像自带的网关，需要由自己的反向代理完成同样的配置：
+## 文件下载
 
-- 转发 `/cdp/json/*`，并改写返回内容中的连接地址；
-- 为 `/cdp/json/*` 补上 CORS 响应头；
-- 将 `/cdp/devtools/*` 转发到 Chromium 的 `9222` 端口；
-- 支持 WebSocket；
-- 正确传递 `X-Forwarded-*` 请求头。
+浏览器将文件保存到沙箱内。下载前调用 `Browser.setDownloadBehavior`，将 `behavior` 设为 `allow`，并在 `downloadPath` 中指定沙箱目录。
 
-Windows 部署也需要在宿主机前配置反向代理。
+等浏览器下载完成后，用 `GET /v1/file/download` 取回文件。以下示例从本机运行的预构建镜像中取回 `/tmp/downloads/report.pdf`。
 
-## 连接 Chromium
-
-Playwright 的 `connect_over_cdp` 和 Puppeteer 的 `browserWSEndpoint` 可以直接使用 `cdp_url`。
-
-```text
-wss://sandbox.example.com/cdp/devtools/browser/<id>
+```bash
+curl -fsS --get "http://127.0.0.1:8080/v1/file/download" \
+  --data-urlencode "path=/tmp/downloads/report.pdf" -o report.pdf
 ```
-
-有些客户端只接受 `http://host:port`，不支持带路径的地址。这种情况下，需要为 Chromium 提供独立的主机名或端口，再由代理转发到 `9222`。
 
 ## 鉴权
 
-浏览器 WebSocket 通常不能设置请求头。如果网关要求 API key，请将它加到 `cdp_url` 的查询参数中：
+网关启用 API Key 且 WebSocket 客户端无法设置请求头时，可用 `?api_key=<key>` 传入密钥。用此参数查询 `GET /v1/browser/info`，返回的 `cdp_url` 会保留密钥。
 
-```text
-?api_key=<key>
-```
+> [!WARNING]
+> 含密钥的 CDP 地址不能写入日志。Chromium 调试端口（默认 9222）没有鉴权，请勿向不可信网络开放。
 
-`GET /v1/browser/info?api_key=<key>` 返回的地址会保留这个参数，可以直接使用。
+## 自定义镜像
 
-Chromium 的 `9222` 端口本身没有鉴权，不要将它直接暴露到可信网络之外。
-
-## Chromium 启动示例
-
-自建镜像时，先安装 Chromium，再用 `supervisord` 管理启动进程：
-
-```dockerfile
-RUN apt-get update && \
-    apt-get install -y --no-install-recommends \
-      chromium chromium-sandbox && \
-    rm -rf /var/lib/apt/lists/*
-
-ENV BROWSER_EXECUTABLE_PATH=/usr/bin/chromium
-ENV BROWSER_REMOTE_DEBUGGING_PORT=9222
-```
+安装 Chromium，为 `/dev/shm` 分配足够空间，并确认 Chromium 沙箱可用。以非 root 账户启动 Chromium 并开启远程调试。下面的命令适用于已有图形会话；在无桌面的环境中运行无头浏览器时，可添加 `--headless`。
 
 ```bash
-#!/bin/sh
-exec "${BROWSER_EXECUTABLE_PATH}" \
-  --user-data-dir=/home/sandbox/.config/browser \
-  --remote-debugging-address=127.0.0.1 \
-  --remote-debugging-port="${BROWSER_REMOTE_DEBUGGING_PORT}" \
-  --remote-allow-origins=* \
-  about:blank
+chromium --remote-debugging-address=127.0.0.1 \
+  --remote-debugging-port=9222 \
+  --user-data-dir="$HOME/.config/browser"
 ```
 
-```ini
-[program:chromium]
-command=/usr/local/bin/start-chromium.sh
-environment=DISPLAY=":99",HOME="/home/sandbox",USER="sandbox"
-user=sandbox
-autostart=true
-autorestart=true
-stopsignal=INT
-stdout_logfile=/var/log/chromium.log
-redirect_stderr=true
-```
+## 相关文档
 
-容器部署还需要允许 Chromium 使用 sandbox，并为 `/dev/shm` 分配足够空间。
-
-## 相关页面
-
-- [浏览器 API](/zh/daemon/basic/browser) —— 浏览器 REST API
-- [浏览器（CDP）示例](/zh/daemon/examples/browser-cdp) —— Playwright 和 Puppeteer 示例
+[Playwright 与 Puppeteer 示例](/zh/daemon/examples/browser-cdp) · [浏览器 API](/zh/daemon/basic/browser) · [浏览器指南](/zh/guide/basic/browser) · [文件操作](/zh/daemon/basic/file)

@@ -1,23 +1,23 @@
 [
   {
     "type": "dir",
-    "label": "快速开始",
+    "label": "入门指南",
     "name": "start"
   },
   "architecture",
   {
     "type": "dir",
-    "label": "能力",
+    "label": "功能指南",
     "name": "basic"
   },
   {
     "type": "dir",
-    "label": "部署",
+    "label": "部署与运维",
     "name": "ops"
   },
   {
     "type": "dir",
-    "label": "示例",
+    "label": "使用示例",
     "name": "examples"
   },
   {

@@ -1,20 +1,97 @@
-import { ApiV1, ApiV2, Tab, Tabs } from '@theme';
+import { Tab, Tabs } from '@theme';
 
-# 示例
+# 使用示例
 
-这些示例都围绕一个具体任务展开：从运行中的 `aiod` 开始，调用对应的沙箱能力并验证结果。每页聚焦一项能力，代码可以直接运行。
+本节按任务演示运行中 aiod 沙箱的各项能力。选择一种语言，在同一任务内按步骤顺序运行并复用变量；引用 `Aio` 的片段需先复制下方 HTTP 辅助类，Agent 循环需传入自己的模型。
 
-## 约定
+## 目录
 
-`BASE_URL` 和 API key 的用法见 [快速开始](/zh/daemon/start/quick-start)。
+### 核心能力
 
-所有 JSON 响应都使用统一的返回结构 `{"success": bool, "message": str, "data": ..., "hint": null|str}`。
+- [文件操作](/zh/daemon/examples/file-ops)：读写、搜索编辑、目录监听与传输（需 `files`，用 Bash 生成监听事件时另需 `exec.bash`）
+- [交互式终端](/zh/daemon/examples/terminal)：常驻 PTY 的 REST 与 WebSocket 操作及断线重连（需 `exec.pty`）
+- [代码执行](/zh/daemon/examples/code-execution)：CSV 绘图、无状态执行与有状态会话（需 `code_interpreter`，绘图另需可用 Jupyter 内核与 `files`）
+- [Agent 调用沙箱](/zh/daemon/examples/agent-call-sandbox)：通过 SDK 或 REST 串联文件、命令与 Python（需 `files`、`exec`、`code_interpreter`）
+- [MCP 工具调用](/zh/daemon/examples/mcp)：通过 `POST /mcp` 调用内置与聚合工具（需 `exec`、`files`、`code_interpreter`）
 
-校验失败返回 `422`，顶层带 `errors` 列表。详见 [错误处理](/zh/daemon/basic/error-handling)。
+### 浏览器与桌面
 
-每个示例都提供 v2 和 v1 两种写法，侧栏的 API Preference 开关决定显示哪一种。
+- [CDP 连接](/zh/daemon/examples/browser-cdp)：Playwright、Puppeteer 连接与下载文件（需 `browser`，下载文件到客户端另需 `files`）
+- [浏览器自动化](/zh/daemon/examples/browser-use)：Playwright 网页交互与截图验证（需 `browser`、`files`、`exec.bash` 与 `python3`）
+- [桌面自动化](/zh/daemon/examples/computer-use)：`/v2/computer/*` 无障碍操作、截图与 Agent 循环（需 `computer.actions`、`computer.screenshot`、`computer.accessibility`、`files`、`exec.bash`、`python3` 及已运行的 Chromium 窗口；若使用支持首次 CDP 连接启动 Chromium 的网关，另需 `browser`）
 
-v2 使用下方的 `Aio` helper；v1 使用 1.x SDK。SDK 不支持的少数调用，也会通过 helper 发送到 `/v1`。使用 helper 的示例都以 `sb = Aio(BASE_URL)` 开头。
+## 示例准备
+
+端口与鉴权见 [快速开始](/zh/daemon/start/quick-start)：独立 `aiod start` 默认 18091 端口，预构建镜像默认 8080 端口；启用 `AIO_API_KEY` 后需带 `x-api-key` 或 `Authorization: Bearer <key>`。
+
+先检查服务健康状态与示例所需能力（未就绪时的具体状态码见 [错误处理](/zh/daemon/basic/error-handling)）：
+
+```bash
+export BASE_URL="${BASE_URL:-http://127.0.0.1:18091}"
+curl -fsS "$BASE_URL/health"
+# 启用 AIO_API_KEY 时，/v1/capabilities 需附带 -H "x-api-key: <key>"
+curl -fsS "$BASE_URL/v1/capabilities" | python3 -m json.tool
+```
+
+客户端依赖：官方 SDK 安装 `pip install agent-sandbox`（Python）或 `npm install @agent-infra/sandbox`（TypeScript）；浏览器示例按所选客户端另装 `playwright`、`playwright-core` 或 `puppeteer-core`，终端 WebSocket 示例另装 `websockets` 或 `ws`。启用 API Key 时传入 `x-api-key` 请求头；需要调整客户端等待时间时，Python 使用 `timeout`，TypeScript 使用 `timeoutInSeconds`。
+
+<Tabs groupId="sdk-lang">
+<Tab label="Python">
+
+```python
+from agent_sandbox import Sandbox
+
+BASE_URL = "http://127.0.0.1:18091"  # 预构建镜像请改为 8080 端口
+client = Sandbox(base_url=BASE_URL)
+# 启用 API Key 时传 headers={"x-api-key": "<key>"}；需调整等待时间时传 timeout
+
+res = client.bash.exec(command="uname -a")
+print((res.data.stdout or "").strip())
+```
+
+</Tab>
+<Tab label="TypeScript">
+
+```ts
+import { SandboxClient } from "@agent-infra/sandbox";
+
+const BASE_URL = "http://127.0.0.1:18091"; // 预构建镜像请改为 8080 端口
+const client = new SandboxClient({ environment: BASE_URL });
+// 启用 API Key 时传 headers: { "x-api-key": "<key>" }；需调整等待时间时传 timeoutInSeconds
+
+const res = await client.bash.exec({ command: "uname -a" });
+if (!res.ok) throw new Error("exec failed");
+console.log(res.body.data?.stdout?.trim());
+```
+
+</Tab>
+<Tab label="curl">
+
+```bash
+export BASE_URL="${BASE_URL:-http://127.0.0.1:18091}" # 预构建镜像请改为 8080 端口
+
+aio_post() {
+  local route="$1" payload="$2"
+  local auth=()
+  [ -n "${AIO_API_KEY:-}" ] && auth=(-H "Authorization: Bearer $AIO_API_KEY")
+  curl -fsS -X POST "$BASE_URL$route" \
+    -H "Content-Type: application/json" "${auth[@]}" \
+    -d "$payload"
+}
+```
+
+</Tab>
+</Tabs>
+
+响应与错误规则（完整错误码见 [错误处理](/zh/daemon/basic/error-handling)）：
+
+- 先检查 HTTP 状态：对返回 JSON 的普通 REST 路由，再检查 `success` 与接口结果字段；二进制下载与截图在成功后读取字节；MCP 调用先处理顶层 `error`，取得 `tools/call` 的 `result` 后再检查 `result.isError` 与 `result.content`。
+- Python SDK 通过 `.data` 读取载荷；`file.download_file` 与 `browser.screenshot` 返回 `bytes` 迭代器（用 `b"".join(...)` 收集）；`sandbox.get_context()` 直接返回顶层字段。
+- TypeScript SDK 请求体用 snake_case，返回 `{ ok, body | error }`；检查 `res.ok` 后读取 `res.body.data`，二进制用 `await res.body.arrayBuffer()`。
+
+### HTTP 辅助函数
+
+对返回 `success` 和 `data` 的 REST 请求（如文件 `stat`、`mkdir`、`delete`、`/v1/powershell/*` 及桌面批量动作 `/v2/computer/actions/batch`），可用下方 `Aio` 辅助类（`sb = Aio(BASE_URL)`）；它会校验 HTTP 状态和 `success`，然后返回 `data`：
 
 <Tabs groupId="sdk-lang">
 <Tab label="Python">
@@ -24,25 +101,28 @@ import httpx
 
 
 class Aio:
-    """Envelope-aware client for the v2 routes; raises on success=false."""
+    """适配返回 success/data 的 REST JSON 接口。"""
 
-    def __init__(self, base_url, api_key=None, timeout=120):
+    def __init__(self, base_url: str, api_key: str | None = None, timeout: float = 120):
         headers = {"x-api-key": api_key} if api_key else {}
         self.http = httpx.Client(base_url=base_url, headers=headers, timeout=timeout)
 
-    def call(self, method, route, **kw):
-        body = self.http.request(method, route, **kw).json()
-        if not body.get("success"):
-            raise RuntimeError(f"{method} {route}: {body.get('message')}")
+    def call(self, method: str, route: str, **kw):
+        resp = self.http.request(method, route, **kw)
+        body = resp.json()
+        if not resp.is_success or not body.get("success"):
+            raise RuntimeError(
+                f"{method} {route} ({resp.status_code}): {body.get('message')}"
+            )
         return body["data"]
 
-    def get(self, route, **params):
+    def get(self, route: str, **params):
         return self.call("GET", route, params=params)
 
-    def post(self, route, **body):
+    def post(self, route: str, **body):
         return self.call("POST", route, json=body)
 
-    def delete(self, route, **params):
+    def delete(self, route: str, **params):
         return self.call("DELETE", route, params=params)
 ```
 
@@ -53,7 +133,7 @@ class Aio:
 export class Aio {
   constructor(private base: string, private key?: string) {}
 
-  async call<T = any>(method: string, path: string, body?: unknown): Promise<T> {
+  async call<T = unknown>(method: string, path: string, body?: unknown): Promise<T> {
     const r = await fetch(this.base + path, {
       method,
       headers: {
@@ -62,97 +142,20 @@ export class Aio {
       },
       body: body === undefined ? undefined : JSON.stringify(body),
     });
-    const env = await r.json();
-    if (!env.success) throw new Error(`${method} ${path}: ${env.message}`);
-    return env.data as T;
+    const env = (await r.json()) as { success?: boolean; message?: string; data: T };
+    if (!r.ok || !env.success) {
+      throw new Error(`${method} ${path} (${r.status}): ${env.message}`);
+    }
+    return env.data;
   }
 
-  get<T = any>(path: string) { return this.call<T>("GET", path); }
-  post<T = any>(path: string, body?: unknown) { return this.call<T>("POST", path, body); }
-  delete<T = any>(path: string) { return this.call<T>("DELETE", path); }
+  get<T = unknown>(path: string) { return this.call<T>("GET", path); }
+  post<T = unknown>(path: string, body?: unknown) { return this.call<T>("POST", path, body); }
+  delete<T = unknown>(path: string) { return this.call<T>("DELETE", path); }
 }
 ```
 
 </Tab>
 </Tabs>
 
-`sb.post("/v2/commands", command="wc -l /tmp/x")` 发送 JSON body；`sb.get` 和 `sb.delete` 同样接收查询参数。
-
-第一个位置参数是 `route`，因此 `sb.post("/v2/fs/read", path="/tmp/x")` 可以直接这样调用。二进制路由（下载、截图）请使用 `sb.http.get(...)` 或 `fetch`，绕过返回结构校验。
-
-## 第一次调用
-
-确认 daemon 在运行，并读取它的能力：
-
-```bash
-curl "$BASE_URL/health"
-```
-
-<ApiV2>
-
-```bash
-curl "$BASE_URL/v2/sandbox" | python3 -m json.tool
-```
-
-</ApiV2>
-
-<ApiV1>
-
-```bash
-curl "$BASE_URL/v1/capabilities" | python3 -m json.tool
-```
-
-</ApiV1>
-
-缺少某项能力时，对应路由返回 `503`，但 daemon 仍然可以启动。
-
-## 示例列表
-
-| 示例 | 内容 | 所需能力 |
-| --- | --- | --- |
-| [Agent 调用沙箱](/zh/daemon/examples/agent-call-sandbox) | 写入文件、执行命令、执行 Python、读取结果 | `files`、`exec`、`code_interpreter` |
-| [MCP 调用](/zh/daemon/examples/mcp) | 同样的任务走一个 JSON-RPC 端点，以及工具错误长什么样 | `exec`、`files`、`code_interpreter` |
-| [浏览器（CDP）](/zh/daemon/examples/browser-cdp) | 用 Playwright 和 Puppeteer 驱动沙箱里的 Chromium | `browser` |
-| [Browser Use](/zh/daemon/examples/browser-use) | 在沙箱里创建一个页面，再用 REST 填写、点击、校验结果 | `browser`、`files`、`exec` |
-| [交互式终端](/zh/daemon/examples/terminal) | 用最小客户端通过 WebSocket 连接实时 PTY | `exec` 的 `pty` |
-| [代码执行](/zh/daemon/examples/code-execution) | 一次数据分析会话：写入 CSV，pandas 计算，图表以 PNG 返回 | `code_interpreter` |
-| [文件操作](/zh/daemon/examples/file-ops) | 创建项目、搜索与编辑、监听变更，以及错误处理 | `files` |
-| [Computer Use](/zh/daemon/examples/computer-use) | 导航 Chromium，并通过无障碍树点击链接 | `computer` |
-
-## 同一任务的三种调用方式
-
-[Agent 调用沙箱](/zh/daemon/examples/agent-call-sandbox) 中的四步任务有三种写法：v2 路由、1.x SDK，以及 [MCP 调用](/zh/daemon/examples/mcp) 中的 JSON-RPC 端点。
-
-三种写法的步骤、文件名和结果 `27` 都相同，区别只有传输方式。agent 可以选择框架已经支持的协议接入。
-
-## SDK
-
-两个 SDK 都对接 v1 路由（Python `agent-sandbox`、TypeScript `@agent-infra/sandbox`）：
-
-<Tabs groupId="sdk-lang">
-<Tab label="Python">
-
-```python
-from agent_sandbox import Sandbox
-
-client = Sandbox(base_url="http://127.0.0.1:18091")
-# headers={"x-api-key": "<key>"} when AIO_API_KEY is set
-client.bash.exec(command="uname -a")
-```
-
-</Tab>
-<Tab label="TypeScript">
-
-```ts
-import { SandboxClient } from "@agent-infra/sandbox";
-
-const client = new SandboxClient({ environment: "http://127.0.0.1:18091" });
-await client.bash.exec({ command: "uname -a" });
-```
-
-</Tab>
-</Tabs>
-
-哪些调用可用、哪些需要改用 HTTP、哪些路由已移除，见 [1.x SDK 兼容性](/zh/daemon/start/migration#1x-sdk-兼容性)。
-
-`/v2` 通过 HTTP API 调用，参考 [API 参考](/zh/daemon/api)。
+返回顶层结果的单个桌面动作（`/v2/computer/actions`）及二进制接口（如 `/v2/computer/screenshot`）直接用 `sb.http` 或 `fetch` 读取。覆盖范围见 [1.x SDK 兼容性](/zh/daemon/start/migration#1x-sdk-兼容性) 与 [API 参考](/zh/daemon/api)。

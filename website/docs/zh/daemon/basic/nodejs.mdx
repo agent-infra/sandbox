@@ -2,89 +2,40 @@ import { Tab, Tabs } from '@theme';
 
 # Node.js
 
-`/v1/nodejs/execute` 是 aiod 的 JavaScript 执行接口：脚本、JSON 处理、前端工具链、基于 JS 的自动化。
+![Node.js 无状态与有状态调用](/architecture/aiod-nodejs-exec.svg)
 
-它始终运行在 daemon 的原生 REPL 上，直接启动一个进程。只要 `PATH` 中存在 `node` 即可，无需外部服务。
-
-同样的执行也可以按语言而不是按路由来调用：给 [`POST /v2/code/execute`](/zh/daemon/basic/code) 传 `language: "javascript"`（或 `"node"`）。v2 没有单独的 `/v2/nodejs`。
-
-## 运行要求
-
-`PATH` 中必须存在 `node`。
-
-可以通过 `GET /v1/capabilities` 检查：`code_interpreter.kinds` 应包含 `nodejs`，`javascript_backend` 应为 `native`，`default_node` 会指出实际使用的二进制。
-
-如果安装了多个版本，可以使用 `NODE_VERSION` 或 `NODE_CODE_EXEC_VERSION` 选择。
+`/v1/nodejs/execute` 在原生 Node.js REPL 中直接执行 JavaScript，无需外部服务。也可通过 [`POST /v1/code/execute`](/zh/daemon/basic/code) 传入 `language: "javascript"`（或 `"node"`、`"nodejs"`、`"js"`）调用。
 
 ## 执行代码
 
-不带 `session_id` 的调用，返回之后什么都不留：
-
-```bash
-curl -X POST "$BASE_URL/v1/nodejs/execute" \
-  -H "Content-Type: application/json" \
-  -d '{"code": "console.log(process.version); console.log(JSON.stringify({ ok: true }));"}'
-```
-
-请求体示例：
-
-```json
-{
-  "code": "console.log(process.version); console.log(JSON.stringify({ ok: true }));"
-}
-```
-
-请求体字段与 code plane 相同：`code`（必填）、`session_id`、`stateful`、`timeout`（1–900 秒，默认 30）、`cwd` 和 `user`。
-
-响应结构也相同，但此路由用 `""` 表示空流，而不是 `null`。
-
-`console.log` 变成一条 `stream` 输出；cell 的最后一个表达式变成带 `text/plain` 值的 `execute_result`，所以 `globalThis.n = 41` 即使没有任何打印，也会返回 `41`。
-
-## 运行时信息
-
-```bash
-curl "$BASE_URL/v1/nodejs/info"
-```
-
-这里的 `runtime_packages` 和 `global_packages` 永远是空的。装了什么包看 [`GET /v2/sandbox/packages?lang=nodejs`](/zh/daemon/basic/sandbox)。
-
-## 保留会话状态
-
-传入 `session_id` 后，可以在多次调用之间保留全局变量。
-
-会话状态保存在内存中：同一会话内会保留，但会在 `aiod` 重启后消失。
-
-| 路由 | 作用 | 说明 |
-| --- | --- | --- |
-| `POST /v1/nodejs/sessions` | 提前开一个会话 | 可选 `session_id`、`cwd`、`user` |
-| `GET /v1/nodejs/sessions` | 列出全部 | 每条带 `cwd`、`state`、`max_idle_time` |
-| `GET /v1/nodejs/sessions/{id}` | 读取一个 | 未知 id 返回 `404` |
-| `DELETE /v1/nodejs/sessions/{id}` | 结束一个 | 返回 `deleted` |
-| `DELETE /v1/nodejs/sessions` | 结束全部 | 返回 `cleaned_sessions` |
-
-会话与原生代码 plane 共用限制：最多同时运行 20 个会话，空闲 1800 秒后自动关闭（`AIO_CODE_MAX_SESSIONS` / `AIO_CODE_SESSION_TIMEOUT_SECS`）。超过上限时返回 `429`。
-
-两个 SDK 都覆盖执行和会话管理：
+默认每次调用使用新的执行环境。首次传 `stateful: true` 可创建会话；省略 `session_id` 时，从响应的 `data.session_id` 取得自动生成的 ID，后续调用传同一 ID 并继续设 `stateful: true`。
 
 <Tabs groupId="sdk-lang">
 <Tab label="Python">
 
 ```python
+from agent_sandbox import Sandbox
+
 client = Sandbox(base_url=BASE_URL)
 
-# 1. A stateless call: nothing survives it.
+# 1. 运行一次
 run = client.nodejs.execute_code(code="console.log(1 + 1)").data
-print(run.outputs[0].text.strip())   # 2
+print(run.stdout.strip())   # 2
 
-# 2. A session keeps globals between calls.
-client.nodejs.execute_code(session_id="js-repl", code="globalThis.count = 1")
+# 2. 在同一会话中累加
+client.nodejs.execute_code(
+    session_id="js-repl",
+    stateful=True,
+    code="globalThis.count = 1",
+)
 run = client.nodejs.execute_code(
     session_id="js-repl",
+    stateful=True,
     code="globalThis.count += 1; console.log(globalThis.count)",
 ).data
 print(run.stdout.strip(), run.execution_count)   # 2 2
 
-# 3. Close it.
+# 3. 关闭会话
 client.nodejs.delete_session("js-repl")
 ```
 
@@ -92,46 +43,68 @@ client.nodejs.delete_session("js-repl")
 <Tab label="TypeScript">
 
 ```ts
+import { SandboxClient } from "@agent-infra/sandbox";
+
 const client = new SandboxClient({ environment: BASE_URL });
 
-// 1. A stateless call: nothing survives it.
-const run = (await client.nodejs.executeCode({
+// 1. 运行一次
+const run = await client.nodejs.executeCode({
   code: "console.log(1 + 1)",
-} as any)) as any;
-console.log(run.body.data.outputs[0].text.trim());   // 2
+});
+if (run.ok && run.body.success && run.body.data && run.body.data.status === "ok") {
+  console.log(run.body.data.stdout?.trim()); // 2
+}
 
-// 2. A session keeps globals between calls.
+// 2. 在同一会话中累加
 await client.nodejs.executeCode({
   session_id: "js-repl",
+  stateful: true,
   code: "globalThis.count = 1",
-} as any);
-const next = (await client.nodejs.executeCode({
+});
+const next = await client.nodejs.executeCode({
   session_id: "js-repl",
+  stateful: true,
   code: "globalThis.count += 1; console.log(globalThis.count)",
-} as any)) as any;
-console.log(next.body.data.stdout.trim(), next.body.data.execution_count);   // 2 2
+});
+if (next.ok && next.body.success && next.body.data && next.body.data.status === "ok") {
+  console.log(next.body.data.stdout?.trim()); // 2
+}
 
-// 3. Close it.
-await client.nodejs.deleteSession("js-repl" as any);
+// 3. 关闭会话
+await client.nodejs.deleteSession("js-repl");
 ```
 
 </Tab>
 </Tabs>
 
-哪些 SDK 调用可以直接访问该路由，见 [1.x SDK 兼容性](/zh/daemon/start/migration#1x-sdk-兼容性)。
+| 参数 | 说明 |
+| --- | --- |
+| `code` | 必填，待执行的 JavaScript 代码，支持顶层 `await`；`fetch`、`WebSocket` 等内置 Web API 的可用性取决于实际运行的 Node.js 版本 |
+| `stateful` | 默认 `false`；设为 `true` 时创建或复用会话以保留全局变量 |
+| `session_id` | 与 `stateful: true` 配合指定或复用会话（首次可省略并复用返回的 `data.session_id`）；与 [Jupyter](/zh/daemon/basic/jupyter) 不同，单独传入仍按无状态执行并在响应顶层返回 `hint` |
+| `timeout` | 默认 30 秒，可设为 1–900 秒 |
+| `cwd` | 工作目录，在会话创建时生效 |
+| `user` | 创建执行环境时指定账户；切换到其他 UID 需要 Linux 上以 root 运行的 aiod；Windows 上请省略 `user`；已有会话沿用创建时的账户 |
+
+`console.log` 生成 `stream` 输出，末尾表达式的值以 `execute_result`（`text/plain`）返回。
+
+## 会话与环境
+
+| 路由 | 作用 | 说明 |
+| --- | --- | --- |
+| `POST /v1/nodejs/sessions` | 提前创建会话 | 可选 `session_id`、`cwd`、`user` |
+| `GET /v1/nodejs/sessions` | 列出活跃会话 | 返回 `data.sessions`（按会话 ID 索引），包含 `cwd`、`state`、`max_idle_time`（毫秒） |
+| `GET /v1/nodejs/sessions/{id}` | 读取单个会话 | 未知 ID 返回 404 |
+| `DELETE /v1/nodejs/sessions/{id}` | 结束指定会话 | 返回 `deleted` |
+| `DELETE /v1/nodejs/sessions` | 结束全部会话 | 返回 `cleaned_sessions` |
+
+- 原生 Node.js 会话仅保存在内存中，aiod 重启后清空。每种语言单独计数，Node.js 默认最多 20 个（`AIO_CODE_MAX_SESSIONS`），空闲 1800 秒后回收（`AIO_CODE_SESSION_TIMEOUT_SECS`）。达到上限后创建新会话会淘汰旧的 Node.js 会话，优先淘汰最久未使用的空闲会话；若全部在执行，仍会淘汰最久未使用的会话。
+- 运行要求：调用 `GET /v1/capabilities`，从 `data.code_interpreter.default_node` 查看实际解析到的解释器。可用 `NODE_VERSION` 或 `NODE_CODE_EXEC_VERSION` 优先选择已安装版本；找不到指定版本时，再查找 `PATH` 中的 `node`。
+- 查看已安装的全局 Node.js 包请调用 [`GET /v1/sandbox/packages/nodejs`](/zh/daemon/basic/sandbox)（`/v1/nodejs/info` 仅返回运行时基本信息，包列表为空）。
 
 ## 错误与超时
 
-抛出异常时仍返回 `HTTP 200`，但 `success` 为 `false`，`status` 为 `error`。
+- 代码异常：返回 HTTP 200、`success: false`、`data.status` 为 `error`。在 `data.outputs` 中找到 `output_type` 为 `error` 的项，读取其中的 `ename`、`evalue` 与 `traceback`。
+- 执行超时：超时后终止进程并返回 `data.status` 为 `timeout`，原生会话的全局变量会清空。
 
-`error` 输出包含 `ename`、`evalue` 和 `traceback`。栈帧中的 `evalmachine.<anonymous>` 表示代码运行在 VM context 中，而不是作为文件执行。
-
-超过 `timeout` 时，执行结果的 `status` 为 `"timeout"`。`stderr` 和 `error` 输出中都会包含 `execution timed out after 2000ms; session state was reset`。
-
-daemon 会在超时 5 秒后终止解释器。会话仍然保留，但命名空间会被清空。
-
-## 选择接口
-
-- JavaScript 专用的执行走 `/v1/nodejs/execute`。
-- 调用方动态决定语言时走 [`/v2/code/execute`](/zh/daemon/basic/code)（或 `/v1/code/execute`）。
-- `npm install` 这类 shell 命令走 [`/v1/bash/exec`](/zh/daemon/basic/bash) 或 `/v2/commands`。
+需要按语言动态分发时使用 [代码解释器](/zh/daemon/basic/code)；执行 `npm install` 等 shell 命令请使用 [命令执行](/zh/daemon/basic/bash)（Windows 用 `/v1/powershell/exec`）。

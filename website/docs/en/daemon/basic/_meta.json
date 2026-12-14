@@ -1,7 +1,7 @@
 [
   {
     "type": "section-header",
-    "label": "Core API"
+    "label": "Core Features"
   },
   "sandbox",
   {
@@ -22,30 +22,7 @@
   "error-handling",
   {
     "type": "section-header",
-    "label": "Browser"
-  },
-  {
-    "type": "file",
-    "name": "browser",
-    "label": "Browser API"
-  },
-  {
-    "type": "file",
-    "name": "cdp",
-    "label": "CDP Access"
-  },
-  {
-    "type": "section-header",
-    "label": "Desktop"
-  },
-  {
-    "type": "file",
-    "name": "display",
-    "label": "Computer Use"
-  },
-  {
-    "type": "section-header",
-    "label": "Code"
+    "label": "Code Execution"
   },
   {
     "type": "file",
@@ -64,7 +41,26 @@
   },
   {
     "type": "section-header",
-    "label": "Access & Ops"
+    "label": "Browser & Desktop"
+  },
+  {
+    "type": "file",
+    "name": "browser",
+    "label": "Browser API"
+  },
+  {
+    "type": "file",
+    "name": "cdp",
+    "label": "CDP Access"
+  },
+  {
+    "type": "file",
+    "name": "display",
+    "label": "Desktop Automation"
+  },
+  {
+    "type": "section-header",
+    "label": "Integration and Management"
   },
   "authentication",
   "observability",

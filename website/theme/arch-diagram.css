@@ -1,0 +1,15 @@
+/* Architecture figures ship as <name>.svg and <name>.dark.svg (diagrams/render.py);
+   getCustomMDXComponent renders both and this shows the one that matches the theme. */
+.aio-arch-dark {
+  display: none !important;
+}
+
+html.dark .aio-arch-light,
+html.rp-dark .aio-arch-light {
+  display: none !important;
+}
+
+html.dark .aio-arch-dark,
+html.rp-dark .aio-arch-dark {
+  display: block !important;
+}

@@ -1,43 +1,15 @@
-import { ApiV1, ApiV2, Tab, Tabs, UseV2 } from '@theme';
+import { Tab, Tabs } from '@theme';
 
-# File (FS)
+# File Operations
 
-The File plane reads, writes, edits, searches, transfers, and watches files. It shares one filesystem with commands, terminals, code execution, and browser downloads: a file written through this API is immediately visible to a shell command, and vice versa.
+![File operations shared with commands and local code execution](/architecture/aiod-file-ops.svg)
 
-The working directory is not a confinement boundary — file calls reach anywhere the daemon's own account can. Confinement is the sandbox's job, not this API's.
+Use `/v1/file/*` to read, write, edit, search, transfer, and watch files. The filesystem is shared with commands, terminals, and local code execution in the same sandbox (if you use an external Jupyter backend, ensure the kernel and sandbox access files at the same paths). Use an absolute path in the sandbox to identify the target explicitly, and check `files` in `GET /v1/capabilities` for available operations.
 
-On the file API, `user` means something different from its meaning on commands and terminals:
+> [!NOTE]
+> File APIs do not confine paths to a single directory; reads and writes use the permissions of the `aiod` process. `sudo` and `AIO_DEFAULT_USER` only control ownership of created or overwritten objects.
 
-> On the file API, `user` only decides who owns new files and directories; on commands and terminals, it decides which account runs the process.
-
-The file API still reads and writes with the daemon's own privileges. `GET /v1/capabilities` reports the file capabilities under `files`, one flag per operation. The v1 and v2 routes side by side are in [Migration from 1.x](/daemon/start/migration#files).
-
-## Read and write files
-
-<ApiV2>
-
-```bash
-curl "$BASE_URL/v2/fs/read?path=/tmp/demo/src/app.py&start_line=2&end_line=5"
-
-curl -X POST "$BASE_URL/v2/fs/write" \
-  -H "Content-Type: application/json" \
-  -d '{"path": "/tmp/demo/README.md", "content": "# demo\n"}'
-```
-
-Write body:
-
-```json
-{
-  "path": "/tmp/demo/README.md",
-  "content": "# demo\n"
-}
-```
-
-Line numbers start at 0, and `end_line` is exclusive. `read` takes `path`, `start_line`, and `end_line` as query parameters; `write` takes a JSON body keyed by `path`.
-
-</ApiV2>
-
-<ApiV1>
+## Route reference
 
 ```bash
 curl -X POST "$BASE_URL/v1/file/read" \
@@ -49,203 +21,102 @@ curl -X POST "$BASE_URL/v1/file/write" \
   -d '{"file": "/tmp/demo/README.md", "content": "# demo\n"}'
 ```
 
-The v1 write body uses `file` for the path:
+| Route | Purpose | Notes |
+| --- | --- | --- |
+| `POST /v1/file/read` | Read UTF-8 text | Takes `file`, `start_line`, `end_line` |
+| `POST /v1/file/write` | Write a file | Takes `file`, `content`; see [Writes and limits](#writes-and-limits) |
+| `POST /v1/file/replace` | Replace all literal matches | Takes `file`, `old_str`, `new_str`; no match yields `replaced_count: 0` |
+| `POST /v1/file/str_replace_editor` | Anchored editing | Takes `path` and `command` (`view`, `create`, `str_replace`, `insert`, `undo_edit`) |
+| `POST /v1/file/stat` | Path metadata | `follow_symlinks: false` inspects the link itself |
+| `POST /v1/file/list` | Directory entries | Supports `recursive`, `max_depth`, `show_hidden` (on by default), `include_permissions` |
+| `POST /v1/file/mkdir` | Create directory | `parents: true` accepts existing directories |
+| `POST /v1/file/copy` | Copy file or tree | Takes `source`, `destination`; overwriting a target requires `overwrite: true` |
+| `POST /v1/file/move` | Move or rename | Same body as `copy` |
+| `POST /v1/file/delete` | Remove path | Non-empty directories require `recursive: true` |
+| `POST /v1/file/find` | Find by filename | Takes `path` and `glob` |
+| `POST /v1/file/glob` | Find with metadata | `include_metadata: true` adds `size` and `modified_time`; `max_results` defaults to 5000 |
+| `POST /v1/file/grep` | Search directory contents | Regex by default, `fixed_strings: true` for literals; `max_results` defaults to 500 (max 10000) |
+| `POST /v1/file/search` | Regex search one file | Takes `file` and `regex`; returns `matches` and `line_numbers` |
 
-```json
-{
-  "file": "/tmp/demo/README.md",
-  "content": "# demo\n"
-}
-```
+Line numbering differs by route:
 
-Both take a JSON body. `read`, `write`, `replace`, and `search` key the file as `file`; the other routes use `path`.
+| Field | Base | Range |
+| --- | --- | --- |
+| `read` `start_line`, `end_line` | 0 | `[start, end)`, negative indices allowed (`"start_line": -10` reads the last 10 lines) |
+| `search` `line_numbers` | 0 | One number per line |
+| `grep` `line_number` | 1 | One number per line |
+| `str_replace_editor` `view` `view_range` | 1 | Inclusive `[start, end]`; `-1` reads to EOF (e.g. `[10, -1]`) |
 
-</ApiV1>
+- `str_replace` matches `old_str` verbatim (whitespace and line endings included); a missing anchor, or multiple matches without `replace_mode` (`ALL`/`FIRST`/`LAST`), returns 400.
+- `grep` also supports `include`, `exclude`, `type`, `case_insensitive`, `multiline`, `context_before`, `context_after`, and `offset` paging.
+- `list` and `find` return at most 10,000 entries, and `grep` skips files larger than `max_file_size` (default 1 MiB); check `truncated` when results are cut short.
+- Symlinks classify by target and are not descended during recursive listing. See [Windows Support](/daemon/basic/windows) for Windows differences.
 
-The write body takes these fields:
+### Search performance
+
+Directory walks keep no index. `find` and `glob` walk the tree under `path` and stop when the client disconnects. Set `path` to the subtree you want to search to reduce the number of entries visited.
+
+## Writes and limits
 
 | Field | Values | Meaning |
 | --- | --- | --- |
-| `content` | string, required | The content, decoded according to `encoding` |
-| `encoding` | `utf-8` (default), `base64`, `raw` | How to read `content` before writing it |
-| `append` | boolean | Add to the file instead of replacing it |
-| `leading_newline`, `trailing_newline` | boolean | Add a newline before or after the content |
+| `file` | string, required | Destination path; missing parent directories are created |
+| `content` | string, required | Written after decoding by `encoding` |
+| `encoding` | `utf-8` (default), `base64`, `raw` | `raw` writes 1 byte per character |
+| `append` | boolean | Append instead of replacing |
+| `leading_newline`, `trailing_newline` | boolean | Add newline before/after content (`utf-8` only) |
+| `sudo` | boolean | Sets ownership of created or overwritten objects to `0:0`; see [File ownership](#file-ownership) |
 
-- A write creates the missing parent directories on the way, and answers `file` and `bytes_written`.
-- `base64` decodes `content` to bytes; `raw` writes each character as one byte. `leading_newline` and `trailing_newline` apply to `utf-8` only.
-- Reading is buffered and text-only: a directory answers `EISDIR`, a non-UTF-8 file `decode_error`, and a file over 16 MiB `file exceeds the 16 MiB buffered text limit`. Download streams instead, at any size.
+- The entire JSON body of `write` is limited to 64 MiB, and other JSON file routes to 2 MiB; stream larger files via `POST /v1/file/upload`.
+- Whole-file `read` and negative indices require a file of at most 16 MiB; read larger text files in windows with nonnegative line bounds, and use `GET /v1/file/download` for binary or whole files.
+- `write`, `replace`, `str_replace_editor`, and `upload` overwrite a regular file by writing a temporary file in the same directory and replacing the target atomically (new inode). When read-only directories or single-file bind mounts prevent this, the service falls back to an in-place overwrite that keeps inode and owner but can leave partial contents if interrupted.
+- Appends and non-regular targets such as `/dev/null` or FIFOs are written directly without ownership changes.
 
-## Files and directories
-
-<ApiV2>
-
-| Route | Purpose | Notes |
-| --- | --- | --- |
-| `GET /v2/fs/stat` | One path's metadata | `follow_symlinks` picks the link or its target |
-| `GET /v2/fs/list` | Directory entries | `recursive`, `max_depth`, `show_hidden` |
-| `POST /v2/fs/edit` | Anchored edit in place | `str_replace`, `insert`, `undo_edit` |
-| `POST /v2/fs/mkdir` | Create a directory | `parents` also accepts an existing one |
-| `POST /v2/fs/copy` | Copy a file or tree | `overwrite` to replace the destination |
-| `POST /v2/fs/move` | Move or rename | Same body as `copy` |
-| `POST /v2/fs/delete` | Remove a path | `recursive` for a non-empty directory |
-
-`create` and `view` are not part of the editor route: both answer `400` naming the route that replaces them, `POST /v2/fs/write` and `GET /v2/fs/read`.
-
-</ApiV2>
-
-<ApiV1>
+## File transfer
 
 | Route | Purpose | Notes |
 | --- | --- | --- |
-| `POST /v1/file/stat` | One path's metadata | `follow_symlinks` picks the link or its target |
-| `POST /v1/file/list` | Directory entries | Adds `file_types`, `include_size`, `sort_by` |
-| `POST /v1/file/str_replace_editor` | Anchored edit in place | `view`, `create`, `str_replace`, `insert`, `undo_edit` |
-| `POST /v1/file/replace` | Plain substitution | Answers `replaced_count`, no editor semantics |
-| `POST /v1/file/mkdir` | Create a directory | `parents` also accepts an existing one |
-| `POST /v1/file/copy` | Copy a file or tree | `overwrite` to replace the destination |
-| `POST /v1/file/move` | Move or rename | Same body as `copy` |
-| `POST /v1/file/delete` | Remove a path | `recursive` for a non-empty directory |
+| `POST /v1/file/upload` | Stream upload (`multipart/form-data`) | Streams to disk as data arrives, suitable for large transfers |
+| `GET /v1/file/download` | Stream download | Raw bytes, not JSON envelope |
+| `HEAD /v1/file/download` | Download headers only | Size and validators without body |
 
-</ApiV1>
+- Upload form fields: `file` is required; `path` is the destination (a form field, not a URL query; defaults to `/tmp/<filename>` on Unix); `mode` sets optional octal permissions (`0000`–`0777`, accepting `"755"`, `"0755"`, or `"0o755"`).
+- Downloads support `Range` (206), `ETag`, and `Last-Modified`. With `change_policy=abort`, a change before streaming returns 409 and a change during streaming interrupts the transfer.
 
-The editor tool applies an anchored substitution, so an edit needs neither the whole file nor a line number. It takes `command`, `path`, `old_str`, `new_str`, `insert_line` for `insert`, and `replace_mode` (`ALL`, `FIRST`, `LAST`):
+## File watching
 
-- `old_str` is matched verbatim, so whitespace and line endings have to agree. An anchor that is absent answers `400 old_str not found in file`; an anchor that matches twice answers `400 old_str has multiple occurrences; replace_mode is required` rather than picking one.
-- `data` carries `output` (the `cat -n` snippet the tool shows a model), `old_content` and `new_content` (the whole file before and after), and `prev_exist`. `undo_edit` restores the content the last edit replaced.
+![File watch flow](/architecture/aiod-watch-flow.svg)
 
-Listing and `stat` return these fields:
-
-- Each `files` entry from `list` carries `name`, `path`, `is_directory`, `size`, `extension`, and `modified_time`.
-- The list envelope carries `total_count`, `file_count`, `directory_count`, and `truncated`. Results are cut off at 10,000 entries, with `truncated` set to `true`.
-- `is_hidden` appears only when it is `true`; `show_hidden` is on by default. `permissions` appears only when requested.
-- `stat` answers `path`, `size`, `permissions`, `is_directory`, `is_symlink`, and `modified_time`.
-
-Symlinks are classified by what they point at: a link to a directory counts as a directory, and a recursive listing lists the link without descending through it. `follow_symlinks: false` makes `stat` describe the link itself. Windows attributes and permissions are in [Windows](/daemon/basic/windows#files).
-
-`copy` and `move` refuse an existing destination with `already_exists` unless `overwrite` is set, so a rename can never silently clobber. `recursive` is what lets `delete` remove a non-empty directory.
-
-## Search
-
-Finding a file by name and searching inside files are two different routes.
-
-<ApiV2>
-
-```bash
-curl -X POST "$BASE_URL/v2/fs/grep" \
-  -H "Content-Type: application/json" \
-  -d '{"path": "/tmp/demo", "pattern": "argv", "recursive": true}'
-```
-
-| Route | Purpose | Notes |
-| --- | --- | --- |
-| `GET /v2/fs/search` | Find files by name | `pattern` is a glob such as `**/*.py`; answers paths |
-| `POST /v2/fs/grep` | Search file contents | Regex by default, `fixed_strings` for a literal |
-
-</ApiV2>
-
-<ApiV1>
-
-```bash
-curl -X POST "$BASE_URL/v1/file/grep" \
-  -H "Content-Type: application/json" \
-  -d '{"path": "/tmp/demo", "pattern": "argv", "recursive": true}'
-```
-
-| Route | Purpose | Notes |
-| --- | --- | --- |
-| `POST /v1/file/find` | Find files by name | `glob` is a filename pattern; answers paths |
-| `POST /v1/file/glob` | Find files with metadata | Adds `size`, `modified_time`, `sort_by`, `files_only` |
-| `POST /v1/file/grep` | Search a tree's contents | Regex by default, `fixed_strings` for a literal |
-| `POST /v1/file/search` | Search one file with a regex | Answers `matches` and `line_numbers`, counted from 0 |
-
-</ApiV1>
-
-The `grep` body is the same in v1 and v2:
-
-```json
-{
-  "path": "/tmp/demo",
-  "pattern": "argv",
-  "recursive": true
-}
-```
-
-`grep` narrows what it reads with `include` and `exclude` globs, `type`, and `max_file_size`, and shapes the answer with `case_insensitive`, `multiline`, `context_before` and `context_after`, `max_results`, and `offset`. A match carries `file`, `line_number` counted from 1, `line_content`, and the context lines when they were asked for.
-
-Every walk is bounded and says so through `truncated`: `grep` reads at most 500 matches and skips files over 1 MiB, a metadata glob stops at 5,000 entries, and a name search stops at 10,000. Raise `max_results` where the route takes it, or narrow the root.
-
-## Transfer
-
-<ApiV2>
-
-- Upload: `POST /v2/fs/upload`
-- Download: `GET /v2/fs/download?path=...`
-
-</ApiV2>
-
-<ApiV1>
-
-- Upload: `POST /v1/file/upload`
-- Download: `GET /v1/file/download?path=...`
-
-</ApiV1>
-
-| Route | Purpose | Notes |
-| --- | --- | --- |
-| `upload` | Send one file in, as `multipart/form-data` | Answers `file_path`, `file_size`, `success` |
-| `download` | Stream one file out | Raw bytes, not the envelope |
-| `HEAD download` | The download's headers alone | Size and validators without the body |
-
-- An upload spools to disk instead of buffering in memory, so file size is bounded by disk, not RAM. It lands in a `.aiod-upload-<id>.part` file next to the target and is renamed over it.
-- A download streams the bytes with `Accept-Ranges`, `ETag`, and `Last-Modified`, honours a `Range` header with a `206`, and answers a missing path with `404`.
-- A download otherwise returns whatever the kernel reads while it streams; `change_policy=abort` pins the file's state at open instead, answers `409` when it had already changed, and cuts a transfer that changes under it.
-
-<UseV2 when="a whole directory has to move as one tar stream" route="GET /v2/fs/tree" />
-
-<ApiV2>
-
-Directory transfer uses a tar stream:
-
-- `GET /v2/fs/tree?path=...` exports a directory as a tar stream.
-- `PUT /v2/fs/tree?path=...` accepts a tar body and writes it to the destination directory.
-- The service extracts it in-process, without a `tar` binary. Members with `..` or an absolute path are rejected; ownership and permissions from the archive are not preserved.
-
-The response's `mode` shows how the write was applied:
-
-| `mode` | Meaning |
-| --- | --- |
-| `rename` | The destination did not exist; the staged tree takes over the destination as a whole |
-| `merge` | The destination already existed; archive entries are overlaid one by one |
-
-The limits are: a tar body of at most 4 GiB, an extracted total of at most 4 GiB, and at most 100,000 archive entries.
-
-</ApiV2>
-
-## Watch a directory
-
-Use watch to learn that a file changed. Do not poll for it. Treat events as invalidation signals, not content: reload a clean copy, or flag a conflict when unsaved edits exist. Anything that touches the tree is reported — a command, another API call, a build:
-
-![](/architecture/aiod-watch-flow.svg)
+This Unix example creates a watcher, modifies a file through Bash, and polls from `initial_cursor`. Re-read files after a notification:
 
 <Tabs groupId="sdk-lang">
 <Tab label="Python">
 
 ```python
+import httpx
 from agent_sandbox import Sandbox
 
-client = Sandbox(base_url="http://127.0.0.1:18091")
-watcher = client.file.watch_create(
-    path="/tmp/demo", recursive=True, debounce=200
-)["data"]["watcher_id"]
+BASE_URL = "http://127.0.0.1:18091"
+client = Sandbox(base_url=BASE_URL)
+client.bash.exec(command="mkdir -p /tmp/demo")
+
+created = client.file.watch_create(path="/tmp/demo", recursive=True, debounce=200)
+if not created["success"]:
+    raise RuntimeError(created["message"])
+watcher = created["data"]["watcher_id"]
+cursor = created["data"]["initial_cursor"]
 
 client.bash.exec(command="echo 'X = 1' > /tmp/demo/util.py")
-polled = client.file.watch_poll(watcher, cursor=0, timeout=10)["data"]
-for event in polled["events"]:
+resp = httpx.post(
+    f"{BASE_URL}/v1/file/watch/{watcher}/poll",
+    json={"cursor": cursor, "timeout": 10},
+    timeout=15,
+)
+resp.raise_for_status()
+page = resp.json()["data"]
+for event in page["events"]:
     print(event["seq"], event["type"], event["relative_path"])
-# 1 create util.py
-# 2 write util.py
-print(polled["cursor"], polled["overflow"])
-# 2 False
+print(page["cursor"], page["overflow"])
 client.file.watch_stop(watcher)
 ```
 
@@ -255,183 +126,85 @@ client.file.watch_stop(watcher)
 ```ts
 import { SandboxClient } from "@agent-infra/sandbox";
 
-const client = new SandboxClient({ environment: "http://127.0.0.1:18091" });
-const created = (await client.file.watchCreate({
-  path: "/tmp/demo",
-  recursive: true,
-  debounce: 200,
-} as any)) as any;
-const watcher = created.body.data.watcher_id;
+interface WatchCreateBody {
+  success: boolean;
+  data: { watcher_id: string; initial_cursor: number };
+}
+interface WatchPollBody {
+  data: {
+    cursor: number;
+    overflow: boolean;
+    events: Array<{ seq: number; type: string; relative_path: string }>;
+  };
+}
+
+const BASE_URL = "http://127.0.0.1:18091";
+const client = new SandboxClient({ environment: BASE_URL });
+await client.bash.exec({ command: "mkdir -p /tmp/demo" });
+
+const created = await client.file.watchCreate({ path: "/tmp/demo", recursive: true, debounce: 200 });
+if (!created.ok) throw new Error("watchCreate failed");
+const watcherBody = created.body as WatchCreateBody;
+if (!watcherBody.success) throw new Error("watchCreate failed");
+const { watcher_id: watcher, initial_cursor: cursor } = watcherBody.data;
 
 await client.bash.exec({ command: "echo 'X = 1' > /tmp/demo/util.py" });
-const polled = (await client.file.watchPoll(watcher, {
-  cursor: 0,
-  timeout: 10,
-} as any)) as any;
-for (const event of polled.body.data.events) {
+const polled = await client.file.watchPoll(watcher, { cursor, timeout: 10 });
+if (!polled.ok) throw new Error("watchPoll failed");
+const page = (polled.body as WatchPollBody).data;
+for (const event of page.events) {
   console.log(event.seq, event.type, event.relative_path);
 }
-// 1 create util.py
-// 2 write util.py
-console.log(polled.body.data.cursor, polled.body.data.overflow);
-// 2 false
+console.log(page.cursor, page.overflow);
 await client.file.watchStop(watcher);
 ```
 
 </Tab>
 </Tabs>
 
-<ApiV2>
+| Route | Purpose |
+| --- | --- |
+| `POST /v1/file/watch` | Create a watcher (identical config reuses it with `reused: true`) |
+| `POST /v1/file/watch/{watcher_id}/poll` | Poll with `cursor`, `limit` (1–1000, default 100), `timeout` (0–60 s, default 0) |
+| `GET /v1/file/watch/{watcher_id}/events` | Stream events over SSE |
+| `DELETE /v1/file/watch/{watcher_id}` | Release one subscriber |
+| `GET /v1/file/watch` | List live watchers |
+| `POST /v1/file/watch/wait` | Block until one path changes (default 30 s; 503 on timeout) |
 
-The watcher uses the `/v2/watch` routes:
+- Create fields: `recursive` (default `true`), `debounce` (50–5000 ms, default 300), `include_patterns`, `exclude` (replaces default excludes such as `.git`, `node_modules`, `.venv`).
+- Event fields: `seq`, `type` (`create`/`write`/`remove`/`rename`/`chmod`), `path`, `relative_path`, `is_dir`, `timestamp`, `mtime`, `size`, `inode`; `rename` adds `old_path`.
+- Cursor: pass the returned `cursor` to the next poll; `cursor: 0` replays the buffer. API atomic writes emit no temp-file events: creates emit `create` + `write`, overwrites emit `write`.
+- Limits: up to 128 watchers (429 beyond that); each keeps its latest 10,000 events, and missed events set `overflow: true` on poll, so re-read the watched path.
 
-- `POST /v2/watch` creates a watcher.
-- `GET /v2/watch/{id}/poll` polls events, with `cursor`, `limit`, and `timeout` as query parameters.
-- `GET /v2/watch/{id}/events` pushes events as Server-Sent Events.
-- `DELETE /v2/watch/{id}` releases a watcher.
-- `GET /v2/watch` lists the live watchers.
+## File ownership
 
-</ApiV2>
+On Unix, file operations use the filesystem permissions of the `aiod` process. `sudo` and `AIO_DEFAULT_USER` select the owner of created or overwritten files. On `read` and `search`, `sudo` only triggers account validation. When a root `aiod` creates or atomically overwrites a file, ownership follows this precedence:
 
-<ApiV1>
+1. `sudo: true` → `0:0`.
+2. Configured `AIO_DEFAULT_USER` → that user.
+3. Neither set: overwriting an existing non-root regular file keeps its `uid:gid`; new files get `0:0`.
 
-The watcher uses the `/v1/file/watch` routes:
-
-- `POST /v1/file/watch` creates a watcher.
-- `POST /v1/file/watch/{id}/poll` polls events, with `cursor`, `limit`, and `timeout` in the body.
-- `GET /v1/file/watch/{id}/events` pushes events as Server-Sent Events.
-- `DELETE /v1/file/watch/{id}` releases a watcher.
-- `GET /v1/file/watch` lists the live watchers.
-- `POST /v1/file/watch/wait` blocks until one path changes. It takes `path`, `timeout` (30 s by default), and `event_types`, answers a single `event`, and returns `503 timed out waiting for file event` when nothing happened.
-
-</ApiV1>
-
-The knobs and their bounds:
-
-| Field | Values | Meaning |
-| --- | --- | --- |
-| `recursive` | boolean, on by default | Watch the whole subtree |
-| `debounce` | 50–5000 ms, 300 by default | How long changes are coalesced |
-| `exclude` | array of globs | Replaces the default list, it does not extend it |
-| `include_patterns` | array of globs | Report only paths that match |
-| `limit` | 1–1000, 100 by default | Events returned by one poll |
-| `timeout` | 0–60 s, 0 by default | How long a poll waits for the first event |
-
-Every event carries these fields:
-
-- Basic information: `seq` and `type` (`create`, `write`, `remove`, `rename`, or `chmod`).
-- Paths: `path` and `relative_path`.
-- File attributes: `is_dir`, `timestamp`, `mtime`, `size`, and `inode`.
-- A `rename` event also carries the old path as `old_path`.
-
-`cursor` is the position the client has consumed. Pass the response's `cursor` straight into the next poll. If the buffer drops events before you read them, the response includes `overflow: true`. `cursor: 0` replays buffered history; the `initial_cursor` returned when the watcher is created means "from now on."
-
-Filtering and writes work as follows:
-
-- `exclude` defaults to `.git`, `node_modules`, `__pycache__`, `.venv`, `.DS_Store`, and the usual byte-code and editor leftovers. Passing `exclude` replaces that list; it does not extend it.
-- Do not exclude `*.part`: an upload reports three events on its temporary name before the `rename` on the target.
-- A write that names an owner stages through `.aiod-write-<id>.part` before reaching the target. A plain write keeps the destination's inode and creates no temporary file.
-
-Creating a watcher twice with the same configuration reuses the existing watcher. The second create answers `reused: true` with the current `initial_cursor`, and each `DELETE` releases one subscriber. Up to 128 watchers can run at once, each holding the last 10,000 events; past that, a create answers `429`. A browser UI that would rather receive pushed events than poll can request the event stream with `Accept: text/event-stream`.
-
-## Ownership identity
-
-`user` only decides who owns the files and directories created by the call. The file API always reads and writes with the daemon account's privileges.
-
-<ApiV2>
-
-Add `?user=alice` to any `/v2/fs` request that creates a file or directory, including `upload` and `PUT /v2/fs/tree`, to choose the owner.
-
-For example, create a file owned by `alice`:
-
-```json
-{
-  "path": "/tmp/report.txt",
-  "content": "report\n"
-}
-```
-
-Send this body to `POST /v2/fs/write?user=alice`.
-
-</ApiV2>
-
-<ApiV1>
-
-In v1, `sudo: true` selects the root account. Only `read`, `write`, `replace`, and `search` accept it.
-
-<UseV2 when="a file has to belong to a named account rather than root" route="POST /v2/fs/write?user=alice" />
-
-</ApiV1>
-
-Other rules:
-
-- Omit `user` to use the default owner. With `AIO_DEFAULT_USER` unset, that is the daemon's own account.
-- A missing account answers `400 no such user: alice`. A non-root daemon cannot switch owners and answers `400 cannot run as alice: aiod is running as uid 501 and only root can change identity`; it never writes silently under the wrong owner.
-- Linux only. Here `user` is an ownership identity; commands and terminals use `user` as an execution identity instead. See [Commands (Bash)](/daemon/basic/bash).
-
-## Patterns for an agent
-
-Most file work is a short sequence: locate, read the part that matters, edit in place, and let another plane run the result. Writing a file and then running a command over it is two calls, because both planes see the same disk.
-
-| Task | Call | Then |
-| --- | --- | --- |
-| Fix a `TODO` in a project | `grep` for the text | Edit with the anchor, read the range back |
-| Read a large file | `stat` for the size | Read a line range, not the whole file |
-| Hand data to a command | Write the file | Run the command; it sees the file at once |
-| Collect a build's output | Watch the output directory | Poll from the cursor, download what appeared |
-| Move a project in or out | `PUT`/`GET /v2/fs/tree` | One tar stream instead of a file at a time |
-
-[File Operations](/daemon/examples/file-ops) runs the whole story: scaffold a project, find the `TODO`, edit it, watch the directory while a command changes it, then transfer the result.
+In-place fallback writes always keep inode and ownership. A non-root aiod returns 400 when it cannot switch owner, and an invalid `AIO_DEFAULT_USER` returns 503. For command execution identity, see [Command Execution](/daemon/basic/bash#execution-user).
 
 ## Error handling
 
-An expected filesystem failure returns the same structured `data` on both sides. What differs is the status the call is wrapped in.
+Standard `/v1/file/*` routes return HTTP 200 with `success: false` on runtime filesystem errors; callers must check both HTTP status and `success`. Failure `data` includes `errno`, `errno_name` (e.g. `ENOENT`, `EACCES`), a normalized `error_type` (e.g. `not_found`, `permission_denied`, `already_exists`, `decode_error`, `no_space_left`), plus `message`, `operation`, `path`, and `retryable`.
 
-<ApiV2>
+`replace` still returns `success: true` with `replaced_count: 0` when nothing matches; a successful `download` returns raw bytes (200/206) without a JSON envelope.
 
-The status carries the kind of failure, and `data.error_type` names it:
-
-| `error_type` | Status | Case |
-| --- | --- | --- |
-| `not_found` | `404` | The path does not exist |
-| `permission_denied` | `403` | The daemon's account may not touch it |
-| `already_exists` | `409` | A copy or move onto an existing destination |
-| `bad_request`, `invalid_path`, `invalid_target` | `400` | A malformed pattern, or a directory read as a file |
-| `decode_error` | `422` | A non-UTF-8 file read as text |
-| `no_space_left` | `507` | The filesystem is full |
-| everything else | `500` | An OS error with no better mapping |
-
-A malformed body or query field is `422` with an `errors` list, whose `location` starts with `body` or `query`.
-
-</ApiV2>
-
-<ApiV1>
-
-Every expected filesystem failure is `HTTP 200` with `success: false`, so the status says nothing: check `success`, then `data.error_type`. A malformed body or query field is the exception, and is `422` with an `errors` list.
-
-</ApiV1>
-
-`data` describes the failure:
-
-- `errno`, `errno_name` — the OS error number and its symbolic name, such as `ENOENT`
-- `error_type` — the kind of failure: `not_found`, `permission_denied`, `already_exists`, …
-- `exception_type` — the matching exception class name, such as `FileNotFoundError`
-- `message`, `operation`, `path` — the OS message, the operation that failed, and the path involved
-- `retryable` — whether a retry can succeed
-
-`download` is the exception on both sides: it streams bytes on success and answers `404` for a missing path.
-
-Watch routes keep the envelope but use the status for lifecycle failures:
-
-| Status | Meaning |
+| Status | Cause |
 | --- | --- |
-| `404` | An unknown watcher |
-| `400` | A `debounce` or `limit` outside its bounds |
-| `429` | The watcher limit is reached |
-| `503` | A `wait` that timed out |
+| 400 | Invalid `str_replace_editor` args, missing file, unmatched `old_str`, or multiple matches without `replace_mode`; bad upload fields or `mode`; out-of-range watch options; owner switch by a non-root aiod |
+| 404 | Missing download path; unknown watcher ID |
+| 409 | Download with `change_policy=abort` changed before streaming |
+| 413 | Oversized JSON body (`write` 64 MiB, others 2 MiB) |
+| 416 | Unsatisfiable download `Range` |
+| 422 | Schema validation failed, with `errors` |
+| 429 | 128-watcher cap reached |
+| 503 | `watch/wait` timeout; invalid `AIO_DEFAULT_USER` |
 
-## Related
+## Related documentation
 
-- [Error Handling](/daemon/basic/error-handling) — the envelope, the status conventions, and the other planes
-- [Commands (Bash)](/daemon/basic/bash) — the plane that sees the files this one writes
-- [File Operations](/daemon/examples/file-ops) — the whole surface in one runnable example
+- [Error Handling](/daemon/basic/error-handling) — response structure, HTTP status, and the `success` field
+- [Command Execution](/daemon/basic/bash) — run Unix commands on the shared filesystem
+- [File Operations example](/daemon/examples/file-ops) — complete read, search, transfer, and watch workflow

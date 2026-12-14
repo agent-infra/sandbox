@@ -1,95 +1,43 @@
-import { ApiV1, ApiV2, Tab, Tabs } from '@theme';
+# MCP Tool Calls
 
-# MCP
+![MCP tool call flow](/architecture/aiod-mcp-flow.svg)
 
-An MCP-capable agent can call the sandbox's built-in tools directly for file, command, code, and browser work.
+Streamable-HTTP MCP clients can connect directly to `POST /mcp` to discover and invoke sandbox tools.
 
-![](/architecture/aiod-mcp-flow.svg)
+- Endpoint: `http://127.0.0.1:18091/mcp` for standalone `aiod start`, or `http://127.0.0.1:8080/mcp` for prebuilt images.
+- Auth and capabilities: when `AIO_API_KEY` is set, send `Authorization: Bearer <key>` or `x-api-key: <key>` (401 if missing); check `GET /v1/capabilities` for active capabilities.
 
-## Requirements
+## Tool discovery
 
-Connect an MCP client to `POST /mcp`. Each tool still needs the plane it drives.
-
-<ApiV2>
-
-Read the available capabilities from `capabilities` in `GET /v2/sandbox`.
-
-</ApiV2>
-
-<ApiV1>
-
-Read the available capabilities from `GET /v1/capabilities`.
-
-</ApiV1>
-
-With `AIO_API_KEY` set, send the key as `Authorization: Bearer <key>`; the endpoint is not public and answers `401` without it.
-
-## The tool list
-
-Use `tools/list` to get the current tool list.
-
-<Tabs groupId="sdk-lang">
-<Tab label="curl">
+Send `tools/list` to fetch active tools and schemas:
 
 ```bash
-curl -X POST "$BASE_URL/mcp" -H "Content-Type: application/json" \
+BASE_URL="${BASE_URL:-http://127.0.0.1:18091}" # Use :8080 for prebuilt images.
+
+curl -fsS -X POST "$BASE_URL/mcp" -H "Content-Type: application/json" \
   -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'
 ```
 
-</Tab>
-</Tabs>
-
-The built-in set is compiled into the binary, in that order:
+Built-in tools (aggregated upstreams add more; rely on `tools/list`):
 
 | Tool | What it does |
 | --- | --- |
-| `sandbox_execute_bash` | Runs a shell command in a managed session |
+| `sandbox_execute_bash` | Runs a shell command in a managed session (replaced by `sandbox_execute_powershell` on Windows `aiod.exe`) |
 | `sandbox_execute_code` | Runs Python or JavaScript |
-| `sandbox_file_operations` | read, write, replace, search, find, list, grep, glob |
-| `sandbox_str_replace_editor` | view, create, str_replace, insert, undo_edit |
+| `sandbox_file_operations` | `read`, `write`, `replace`, `search`, `find`, `list`, `grep`, `glob` |
+| `sandbox_str_replace_editor` | `view`, `create`, `str_replace`, `insert`, `undo_edit` |
 | `sandbox_get_context` | Sandbox version and home directory |
 | `sandbox_get_packages` | Installed Python or Node packages |
-| `sandbox_load_skill` | Loads one skill, or lists them all |
-| `browser_get_info` | CDP url, viewport size, and the rest |
-| `browser_gui_screenshot` | Screenshot of the whole display |
-| `browser_gui_execute_action` | One GUI action on the display |
+| `sandbox_load_skill` | Loads one skill or lists all available skills |
+| `browser_get_info` | Returns the CDP URL, viewport size, and browser metadata in builds with `browser-cdp`; on Windows desktop images, get the connection URL from `/cdp/json/version` |
+| `browser_gui_screenshot` | Full-display screenshot (hidden when the desktop proxy is disabled) |
+| `browser_gui_execute_action` | Single GUI action on the display (hidden when the desktop proxy is disabled) |
 
-Anything beyond these came from a registered MCP server, so read the list rather than a count. Each entry carries its own JSON Schema:
+## Call tools
 
-```json
-{
-  "description": "Execute code in Python or JavaScript runtime.",
-  "inputSchema": {
-    "properties": {
-      "code": {
-        "description": "Code to execute",
-        "type": "string"
-      },
-      "language": {
-        "description": "Programming language ('python', 'javascript')",
-        "type": "string"
-      },
-      "timeout": {
-        "description": "Execution timeout in seconds",
-        "type": "integer"
-      }
-    },
-    "required": [
-      "code"
-    ],
-    "type": "object"
-  },
-  "name": "sandbox_execute_code"
-}
-```
+The following four `tools/call` requests use the file API, Unix shell, and local Python interpreter in the same sandbox to write numbers, count lines, sum in Python, and read back the result (if Python runs on an external Jupyter backend, make the example files accessible to both the kernel and the sandbox at the same paths; on Windows, replace step 2 with `sandbox_execute_powershell` and adjust paths):
 
-## A complete workflow in four tool calls
-
-The four JSON requests below write the numbers, count the lines, sum them in Python, and read the result back.
-
-All four steps share one filesystem, so the command and code can read the file written in step 1.
-
-### 1. Write the input file
+### 1. Write file
 
 ```json
 {
@@ -107,7 +55,7 @@ All four steps share one filesystem, so the command and code can read the file w
 }
 ```
 
-### 2. Run a command
+### 2. Run command
 
 ```json
 {
@@ -124,7 +72,7 @@ All four steps share one filesystem, so the command and code can read the file w
 }
 ```
 
-### 3. Run Python code
+### 3. Run Python
 
 ```json
 {
@@ -141,7 +89,7 @@ All four steps share one filesystem, so the command and code can read the file w
 }
 ```
 
-### 4. Read the result
+### 4. Read result
 
 ```json
 {
@@ -158,7 +106,7 @@ All four steps share one filesystem, so the command and code can read the file w
 }
 ```
 
-Every result has a `content` list; a failed call sets `isError` to `true`. The text inside is what the model reads — the file tool's JSON, the command's output, or the interpreter's stdout. In full, step 1:
+An example dispatched `tools/call` `result` (carrying `content` and `isError`, step 1):
 
 ```json
 {
@@ -176,40 +124,17 @@ Every result has a `content` list; a failed call sets `isError` to `true`. The t
 }
 ```
 
-`sandbox_execute_bash` runs in one shared session unless `new_session` is set, and its result reports the `cwd` the session ended in. Pass that back on the next call and the agent's idea of the working directory stays in step with the shell's.
+> [!NOTE]
+> Without `new_session`, `sandbox_execute_bash` reuses one shared session and carries forward an explicit `cwd`; `cd` and `export` inside a command do not persist to the next call, so pass `cwd` explicitly to change directories.
 
-## When a call fails
+## Error handling
 
-There are two failure shapes, depending on whether the tool ran. The requests below show an unknown tool and a missing file:
+After the HTTP request is accepted (passing auth 401 and payload-size 413 checks), both protocol errors and tool failures can arrive with HTTP 200. Handle top-level `error` first; when `result` is present, inspect `result.isError` and `result.content`:
 
-```json
-{
-  "jsonrpc": "2.0",
-  "id": 5,
-  "method": "tools/call",
-  "params": {
-    "name": "sandbox_execute",
-    "arguments": {}
-  }
-}
-```
+- Protocol error (unknown tool or method): top-level JSON-RPC `error` (e.g. `-32602`).
+- Tool failure (missing argument, missing file, unreachable upstream): `result` with `isError: true` and details in `content`.
 
-```json
-{
-  "jsonrpc": "2.0",
-  "id": 6,
-  "method": "tools/call",
-  "params": {
-    "name": "sandbox_file_operations",
-    "arguments": {
-      "action": "read",
-      "path": "/tmp/agent-missing.txt"
-    }
-  }
-}
-```
-
-An unknown tool name, a missing tool name, or an unknown method is a JSON-RPC error. It still arrives on HTTP `200`; the error object is what an MCP client parses:
+Protocol error:
 
 ```json
 {
@@ -217,21 +142,21 @@ An unknown tool name, a missing tool name, or an unknown method is a JSON-RPC er
     "code": -32602,
     "message": "unknown tool: sandbox_execute"
   },
-  "id": 1,
+  "id": 5,
   "jsonrpc": "2.0"
 }
 ```
 
-A tool that ran and failed comes back as an ordinary result with `isError: true`. The text carries the reason, and the file plane passes its structured error straight through:
+Execution failure:
 
 ```json
 {
-  "id": 1,
+  "id": 6,
   "jsonrpc": "2.0",
   "result": {
     "content": [
       {
-        "text": "{\"action\":\"read\",\"error\":{\"errno\":2,\"errno_name\":\"ENOENT\",\"error_type\":\"not_found\",\"exception_type\":\"FileNotFoundError\",\"message\":\"Failed to read file: No such file or directory (os error 2)\",\"operation\":\"read\",\"path\":\"/tmp/agent-missing.txt\",\"retryable\":false},\"message\":\"Failed to read file: No such file or directory (os error 2)\",\"path\":\"/tmp/agent-missing.txt\",\"success\":false}",
+        "text": "{\"action\":\"read\",\"error\":{\"errno\":2,\"errno_name\":\"ENOENT\",\"error_type\":\"not_found\",\"message\":\"Failed to read file: No such file or directory (os error 2)\",\"operation\":\"read\",\"path\":\"/tmp/agent-missing.txt\",\"retryable\":false},\"success\":false}",
         "type": "text"
       }
     ],
@@ -240,45 +165,32 @@ A tool that ran and failed comes back as an ordinary result with `isError: true`
 }
 ```
 
-A missing argument is this second kind, not the first: `sandbox_execute_bash` without `cmd` answers `isError: true` and the text `cmd is required`. So do `browser_gui_screenshot` and `browser_gui_execute_action` with no computer-use worker, `browser_get_info` with no reachable CDP port, and any call to a registered MCP server that is down.
+## Aggregate upstream servers
 
-## Aggregating another MCP server
-
-`EXTRA_MCP_SERVERS` (or `--mcp-servers`) registers other MCP servers as `{"name": {"url": ..., "prefix": ...}}`. Their tools join the same catalogue, and a call to one is forwarded and its answer passed back unedited. Any stateless MCP server on loopback will do, so a second daemon is the cheapest way to see it work:
+Register local upstream MCP servers with `EXTRA_MCP_SERVERS` (or `--mcp-servers`) to merge their tools into `tools/list`. Keep the upstream running on port 18091, and start the local aggregator bound to loopback on port 18092 in terminal A:
 
 ```bash
-EXTRA_MCP_SERVERS='{"peer":{"url":"http://127.0.0.1:18091/mcp","prefix":"peer"},"gone":{"url":"http://127.0.0.1:18111/mcp","prefix":"gone"}}' \
-  aiod start --port 18092
-
-curl -X POST "http://127.0.0.1:18092/mcp" -H "Content-Type: application/json" \
-  -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'
-# → 20 tools: the 10 built-in ones, then peer_sandbox_execute_bash …
-#   peer_browser_gui_execute_action. An upstream that does not answer, like
-#   "gone" here, is simply absent from the list.
-
-curl -X POST "http://127.0.0.1:18092/mcp" -H "Content-Type: application/json" \
-  -d '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"peer_sandbox_execute_bash","arguments":{"cmd":"echo hello","cwd":"/tmp"}}}'
-
-curl -X POST "http://127.0.0.1:18092/mcp" -H "Content-Type: application/json" \
-  -d '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"gone_hello","arguments":{}}}'
+EXTRA_MCP_SERVERS='{"peer":{"url":"http://127.0.0.1:18091/mcp","prefix":"peer"}}' \
+  aiod start --host 127.0.0.1 --port 18092
 ```
 
-The rules behind that run:
+Run the queries below in terminal B:
 
-- Only `http://` on `127.0.0.1`, `localhost` or `[::1]` is accepted. Remote and `command` (stdio) entries are skipped with a warning at startup.
-- There is no handshake and no session, one POST per call, so an upstream may start after the daemon and appears on the next `tools/list`.
-- With `prefix`, tools are published as `<prefix>_<tool>` and the prefix comes off again on the way out. Without one, the server's own names must already start with `<name>_`; the rest are dropped, because nothing would say where to route them.
-- A built-in name wins a collision, and between two upstreams the first registered one keeps the name.
+```bash
+curl -fsS -X POST "http://127.0.0.1:18092/mcp" -H "Content-Type: application/json" \
+  -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'
 
-On the AIO image `mcp-server-browser` is registered exactly this way, which is where the page-level `browser_*` navigation tools in that image's list come from.
+curl -fsS -X POST "http://127.0.0.1:18092/mcp" -H "Content-Type: application/json" \
+  -d '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"peer_sandbox_execute_bash","arguments":{"cmd":"echo hello","cwd":"/tmp"}}}'
+```
 
-## Connecting a client
-
-Any client that supports streamable-HTTP MCP can connect to `http://127.0.0.1:18091/mcp`, or to the gateway's `/mcp` on the prebuilt images. With a key set, send it as a bearer header.
+- Accepts only `http://` URLs on `127.0.0.1`, `localhost`, or `[::1]`; forwarded per call, so late-starting upstreams appear on the next `tools/list`.
+- With `prefix`, tools appear as `<prefix>_<tool>` and the prefix is stripped on forward; without `prefix`, upstream names must start with `<name>_`.
+- Collisions favor built-in tools, then earlier registrations. Prebuilt Linux images register `mcp-server-browser` this way to expose `browser_*` tools.
 
 ## Related
 
-- [Agent Calls the Sandbox](/daemon/examples/agent-call-sandbox) — the same four steps over REST
-- [Error Handling](/daemon/basic/error-handling) — the envelope, `isError`, and the status codes
-- [Sandbox Info & Capabilities](/daemon/basic/sandbox) — the same context through REST
-- [Migration from 1.x](/daemon/start/migration#mcp) — what became of the 1.x MCP management routes
+- [Sandbox Integration for Agents](/daemon/examples/agent-call-sandbox) — the same four steps over `/v1/*` REST
+- [Error Handling](/daemon/basic/error-handling) — envelopes, `isError`, and HTTP status codes
+- [Sandbox Information](/daemon/basic/sandbox) — checking capabilities via `GET /v1/capabilities`
+- [Migration Guide](/daemon/start/migration#mcp) — changes to MCP management routes

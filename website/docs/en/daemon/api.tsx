@@ -9,9 +9,7 @@ import './api.scss';
 
 import '@scalar/api-reference-react/style.css';
 
-// Rendered straight from the spec the runtime itself emits
-// (`aiod print-openapi` → /public/daemon/v2/openapi.json) — there is no manually
-// maintained route list for 2.0.
+// Both page URLs render the same specification from aiod print-openapi.
 export const APIPage = () => {
   const dark = useDark();
   const t = useI18n();
@@ -49,7 +47,7 @@ export const APIPage = () => {
         key={dark ? 'dark' : 'light'}
         configuration={{
           baseServerURL: 'http://127.0.0.1:18091',
-          url: '/daemon/v2/openapi.json',
+          url: '/daemon/v1/openapi.json',
           darkMode: dark,
           forceDarkModeState: dark ? 'dark' : 'light',
           hideTestRequestButton: true,

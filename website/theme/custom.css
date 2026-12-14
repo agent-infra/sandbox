@@ -1,0 +1,23 @@
+/* Soften global hairline dividers and remove the automatic rule above the first h2. */
+:root {
+  --rp-c-divider-light: rgba(0, 0, 0, 0.08);
+}
+
+html.dark,
+html.rp-dark {
+  --rp-c-divider-light: rgba(255, 255, 255, 0.09);
+}
+
+.rp-doc :not(:where(.rp-not-doc, .rp-not-doc *)):where(h2:first-of-type)::before {
+  display: none;
+}
+
+.rp-doc :not(:where(.rp-not-doc, .rp-not-doc *)):where(h2) {
+  margin-top: 2.25rem;
+}
+
+.rp-doc :not(:where(.rp-not-doc, .rp-not-doc *)):where(hr) {
+  margin: 2rem 0;
+  border-color: var(--rp-c-divider-light);
+  opacity: 0.6;
+}

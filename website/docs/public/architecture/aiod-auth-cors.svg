@@ -1,0 +1,55 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 334" width="800" height="334" role="img" aria-label="Requests pass the Origin check, then the API key check unless the path is public; child processes start without the daemon&#x27;s keys"><defs><marker id="a-data" viewBox="0 0 10 8" refX="9" refY="4" markerWidth="10" markerHeight="8" markerUnits="userSpaceOnUse" orient="auto-start-reverse"><path d="M0,0 L10,4 L0,8 z" style="fill:var(--data)"/></marker><marker id="a-ctrl" viewBox="0 0 10 8" refX="9" refY="4" markerWidth="10" markerHeight="8" markerUnits="userSpaceOnUse" orient="auto-start-reverse"><path d="M0,0 L10,4 L0,8 z" style="fill:var(--ctrl)"/></marker><marker id="a-async" viewBox="0 0 10 8" refX="9" refY="4" markerWidth="10" markerHeight="8" markerUnits="userSpaceOnUse" orient="auto-start-reverse"><path d="M0,0 L10,4 L0,8 z" style="fill:var(--async)"/></marker><marker id="a-deny" viewBox="0 0 10 8" refX="9" refY="4" markerWidth="10" markerHeight="8" markerUnits="userSpaceOnUse" orient="auto-start-reverse"><path d="M0,0 L10,4 L0,8 z" style="fill:var(--deny)"/></marker><marker id="a-gray" viewBox="0 0 10 8" refX="9" refY="4" markerWidth="10" markerHeight="8" markerUnits="userSpaceOnUse" orient="auto-start-reverse"><path d="M0,0 L10,4 L0,8 z" style="fill:var(--gray)"/></marker><style>svg{--page:#f6f8fa;--panel:#fff;--panelline:#e3e8ee;--grid:#eef1f5;
+--fg:#1f2328;--muted:#59636e;--node:#fff;--line:#cdd5de;--tagbg:#fff;--zebra:#f6f8fa;--head:#eef1f4;--cen:#eef1f4;
+--cust:#9a6700;--deny:#cf222e;--data:#1a7f37;--ctrl:#0969da;--async:#8250df;--gray:#6e7781;
+--databg:#e8f4eb;--ctrlbg:#e9f1fc;--midbg:#f1ebfc;--custnode:#fbf2db;--extbg:#f2f4f6;--extline:#98a2ad;
+--emphbg:#d5ecdc;--zone:#b6bfc8;--zonebg:#f9fafb;--denybg:#fff4f4;--denyline:#efc2c2;
+--shadow:rgba(31,35,40,.07);--onaccent:#fff}
+text{font-family:Inter,"PingFang SC",-apple-system,"Microsoft YaHei",system-ui,sans-serif}
+.mono{font-family:"JetBrains Mono",ui-monospace,SFMono-Regular,Menlo,monospace}
+.region{stroke-width:1.2;stroke-dasharray:6 4}
+.r-zone{fill:var(--zonebg);stroke:var(--zone)}.r-zone2{fill:var(--panel);stroke:var(--zone)}
+.layer{stroke-width:1.1;stroke-dasharray:5 4}
+.rl{font-size:12.5px;font-weight:600;fill:var(--muted)}
+.node rect,.box{fill:var(--node);stroke:var(--line);stroke-width:1.2}
+.box.strong{stroke:var(--fg);stroke-width:1.3}
+.node rect{filter:drop-shadow(0 1px 1.5px var(--shadow))}
+.c-data rect{fill:var(--databg);stroke:var(--data)}.c-ctrl rect{fill:var(--ctrlbg);stroke:var(--ctrl)}
+.c-mid rect{fill:var(--midbg);stroke:var(--async)}.c-cust rect{fill:var(--custnode);stroke:var(--cust)}
+.c-ext rect{fill:var(--extbg);stroke:var(--extline)}.c-red rect{fill:var(--denybg);stroke:var(--deny)}
+.node.emph rect{fill:var(--emphbg);stroke-width:2}
+.nt{font-size:13.5px;font-weight:600;fill:var(--fg)}
+.ns{font-size:11.5px;fill:var(--muted)}
+.cust-t{fill:var(--cust)}
+.nic rect{fill:var(--head);stroke:var(--muted);stroke-width:1.2}
+.nic text{font-size:12px;font-weight:600;fill:var(--fg)}
+.chip rect{fill:var(--node);stroke:var(--line);stroke-width:1.1}
+.chip text{font-size:12.5px;font-weight:600;fill:var(--fg)}
+.frame{fill:none;stroke-width:1.4;stroke-dasharray:4 3}
+.f-sg{stroke:var(--deny)}.f-csg{stroke:var(--cust)}.f-data{stroke:var(--data)}.f-ctrl{stroke:var(--ctrl)}.f-gray{stroke:var(--zone)}
+.fl{font-size:11.5px;font-weight:600}.fl-sg{fill:var(--deny)}.fl-csg{fill:var(--cust)}.fl-data{fill:var(--data)}.fl-ctrl{fill:var(--ctrl)}.fl-gray{fill:var(--muted)}
+.edge{fill:none;stroke-width:1.7;stroke-linejoin:round}
+.e-data{stroke:var(--data)}.e-ctrl{stroke:var(--ctrl)}.e-async{stroke:var(--async);stroke-dasharray:6 4}
+.e-deny{stroke:var(--deny);stroke-dasharray:5 4}.e-gray{stroke:var(--gray)}.e-graydash{stroke:var(--gray);stroke-dasharray:6 4}.e-datadash{stroke:var(--data);stroke-dasharray:6 4}.e-ctrldash{stroke:var(--ctrl);stroke-dasharray:6 4}
+.tag rect{fill:var(--tagbg)}
+.tag text{font-size:11.5px;font-weight:500}
+.t-data{fill:var(--data)}.t-ctrl{fill:var(--ctrl)}.t-async{fill:var(--async)}.t-deny{fill:var(--deny)}.t-gray{fill:var(--muted)}
+.x{stroke:var(--deny);stroke-width:2.6;stroke-linecap:round}
+.d-ctrl{fill:var(--ctrl)}.d-gray{fill:var(--gray)}.d-async{fill:var(--async)}.d-data{fill:var(--data)}
+.cen rect{fill:var(--cen);stroke:var(--gray);stroke-width:1.1}
+.cen text{font-size:12px;font-weight:700;fill:var(--gray)}
+.bdg text{font-size:11.5px;font-weight:700;fill:var(--onaccent)}
+.bd-allow{fill:var(--data)}.bd-deny{fill:var(--deny)}.bd-num{fill:var(--fg)}.bd-num~text{fill:var(--panel)}
+.node.new rect{stroke-dasharray:5 4}
+.lg text{font-size:12px;fill:var(--muted)}
+.cap{font-size:12.5px;font-weight:700;fill:var(--muted)}
+.rowtxt{font-size:12px;fill:var(--fg)}
+.cidr rect{fill:var(--denybg);stroke:var(--denyline);stroke-width:1}.cidr text{font-size:10.5px;fill:var(--fg)}
+.lbl{font-size:11.5px;font-weight:600;fill:var(--muted)}
+.tb-head{fill:var(--head)}
+.tb-title{font-size:13px;font-weight:700;fill:var(--fg)}
+.tb-th{font-size:11.5px;font-weight:600;fill:var(--muted)}
+.tb-td{font-size:12px;fill:var(--fg)}.tb-td.sm{font-size:11px}
+.tb-zebra{fill:var(--zebra)}
+.tb-rule{stroke:var(--line);stroke-width:1}
+.allow{fill:var(--data);font-weight:700}.deny{fill:var(--deny);font-weight:700}
+</style></defs><rect x="0.5" y="0.5" width="799" height="333" rx="12" style="fill:var(--panel);stroke:var(--panelline)"/><g class="node c-cust"><rect x="20" y="56" width="90" height="228" rx="10"/><text class="nt" x="65.0" y="167.0" text-anchor="middle">Client</text><text class="ns" x="65.0" y="184.0" text-anchor="middle">browser · SDK</text></g><rect x="220" y="60" width="40" height="224" rx="7" style="fill:var(--head);stroke:var(--muted);stroke-width:1.2"/><rect x="410" y="60" width="40" height="50" rx="7" style="fill:var(--head);stroke:var(--muted);stroke-width:1.2"/><rect x="410" y="146" width="40" height="138" rx="7" style="fill:var(--head);stroke:var(--muted);stroke-width:1.2"/><rect x="410" y="113" width="40" height="30" rx="5" style="fill:none;stroke:var(--muted);stroke-width:1;stroke-dasharray:3 3"/><text class="nt" x="240" y="32" text-anchor="middle" style="font-size:12.5px">Origin</text><text class="mono" x="240" y="48" text-anchor="middle" style="font-size:10.5px;font-weight:500;fill:var(--muted)">AIO_ALLOWED_ORIGINS</text><text class="nt" x="430" y="32" text-anchor="middle" style="font-size:12.5px">API key</text><text class="mono" x="430" y="48" text-anchor="middle" style="font-size:10.5px;font-weight:500;fill:var(--muted)">AIO_API_KEY</text><g class="node c-data emph"><rect x="500" y="104" width="280" height="92" rx="10"/><text class="nt" x="640.0" y="155.0" text-anchor="middle"></text></g><text class="nt" x="640" y="144" text-anchor="middle">aio daemon</text><text class="mono" x="640" y="166" text-anchor="middle" style="font-size:11px;font-weight:500;fill:var(--fg)">/v1/* · /v2/computer/* · /mcp</text><rect x="500" y="222" width="130" height="92" rx="10" style="fill:var(--node)"/><path d="M500,248 V232 Q500,222 510,222 H620 Q630,222 630,232 V248 Z" style="fill:var(--head)"/><line x1="500" y1="248" x2="630" y2="248" style="stroke:var(--line);stroke-width:1"/><rect x="500" y="222" width="130" height="92" rx="10" style="fill:none;stroke:var(--line);stroke-width:1.2"/><text class="mono" x="512" y="239" text-anchor="start" style="font-size:11.5px;font-weight:600;fill:var(--fg)">child env</text><text class="mono" x="514" y="268" text-anchor="start" style="font-size:11px;font-weight:500;fill:var(--deny);text-decoration:line-through">AIO_API_KEY</text><text class="mono" x="514" y="286" text-anchor="start" style="font-size:11px;font-weight:500;fill:var(--deny);text-decoration:line-through">SANDBOX_API_KEY</text><text class="mono" x="514" y="304" text-anchor="start" style="font-size:11px;font-weight:500;fill:var(--deny);text-decoration:line-through">JWT_PUBLIC_KEY</text><g class="node c-data"><rect x="660" y="240" width="120" height="52" rx="10"/><text class="nt" x="720.0" y="263.0" text-anchor="middle">child process</text><text class="ns" x="720.0" y="280.0" text-anchor="middle">commands · code</text></g><path class="edge e-gray" d="M110,84 L220,84" marker-end="url(#a-gray)"/><path class="edge e-data" d="M110,128 L500,128" marker-end="url(#a-data)"/><path class="edge e-data" d="M110,172 L500,172" marker-end="url(#a-data)"/><path class="edge e-deny" d="M110,216 L214,216"/><line class="x" x1="214" y1="210" x2="226" y2="222"/><line class="x" x1="214" y1="222" x2="226" y2="210"/><path class="edge e-deny" d="M110,260 L404,260"/><line class="x" x1="404" y1="254" x2="416" y2="266"/><line class="x" x1="404" y1="266" x2="416" y2="254"/><path class="edge e-ctrl" d="M570,196 L570,222" marker-end="url(#a-ctrl)"/><path class="edge e-data" d="M630,266 L660,266" marker-end="url(#a-data)"/><g class="tag"><rect x="115.1" y="64" width="99.7" height="17" rx="4"/><text class="t-gray mono" x="165" y="77" text-anchor="middle">OPTIONS → 204</text></g><g class="tag"><rect x="122.0" y="108" width="85.9" height="17" rx="4"/><text class="t-data mono" x="165" y="121" text-anchor="middle">GET /health</text></g><g class="tag"><rect x="298.4" y="108" width="73.2" height="17" rx="4"/><text class="t-data" x="335" y="121" text-anchor="middle">public path</text></g><g class="tag"><rect x="134.8" y="152" width="60.4" height="17" rx="4"/><text class="t-data" x="165" y="165" text-anchor="middle">valid key</text></g><g class="tag"><rect x="124.4" y="196" width="81.3" height="17" rx="4"/><text class="t-deny" x="165" y="209" text-anchor="middle">other Origin</text></g><text class="mono" x="270" y="220" text-anchor="start" style="font-size:12px;font-weight:700;fill:var(--deny)">403</text><g class="tag"><rect x="141.9" y="240" width="46.1" height="17" rx="4"/><text class="t-deny" x="165" y="253" text-anchor="middle">no key</text></g><text class="mono" x="460" y="264" text-anchor="start" style="font-size:12px;font-weight:700;fill:var(--deny)">401</text><text x="582" y="214" text-anchor="start" style="font-size:11px;font-weight:500;fill:var(--ctrl)">spawn</text></svg>

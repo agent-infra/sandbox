@@ -1,91 +1,70 @@
-import { ApiV1, ApiV2, Tab, Tabs } from '@theme';
+import { Tab, Tabs } from '@theme';
 
-# 浏览器（CDP）
+# CDP 连接
 
-当 agent 需要完整的页面自动化能力时，可以把沙箱中的 Chromium 交给 Playwright 或 Puppeteer。daemon 负责返回 CDP 连接地址，客户端连接后即可驱动同一个 Chromium 实例。
+除内置浏览器技能与 Browser MCP 外，也可获取公开 CDP 地址，用 Playwright 或 Puppeteer 直连 Chromium。以下 `get_info()` / `getInfo()` 示例适用于 Linux：先确认 Chromium 已运行，或所用网关支持在首次 CDP 连接时启动它；在桌面镜像中也可从 Browser 启动器打开 Chromium。
 
-路由：
+- 需就绪能力：`browser`；下载文件到客户端另需 `files`（初始化见 [示例准备](/zh/daemon/examples#示例准备)）。按顺序运行同一语言的代码块，后续步骤复用第一步的 `client` 与 CDP 地址。
+- 独立部署：开启 Chromium 远程调试（如 `--remote-debugging-port=9222`）。本机客户端可直连调试端点；若通过网关连接，请按 [CDP 接入](/zh/daemon/basic/cdp) 配置 `/cdp/*` 转发。
+- Windows：桌面镜像通过 8080 端口暴露 `/cdp/*`，请从 `GET /cdp/json/version` 读取 `webSocketDebuggerUrl`；独立 `aiod.exe` 不提供 `/v1/browser/info`。
 
-<ApiV2>
+## 获取地址
 
-- `GET /v2/browser/info`
-
-</ApiV2>
-
-<ApiV1>
-
-- `GET /v1/browser/info`
-
-</ApiV1>
-
-不用框架的自动化——通过 REST 导航、快照、填写、点击、截图——见 [Browser Use](/zh/daemon/examples/browser-use)。
-
-## 要求
-
-<ApiV2>
-
-`GET /v2/sandbox` 的 `capabilities` 中应包含 `browser`。
-
-</ApiV2>
-
-<ApiV1>
-
-`GET /v1/capabilities` 的返回结果中应包含 `browser`。
-
-</ApiV1>
-
-主机上需要启动 Chromium，并使用 `--remote-debugging-port=9222`；daemon 必须能够连接到该实例。daemon 只负责作为 CDP 客户端连接 Chromium，不负责启动或代理它。
-
-## 获取 CDP URL
-
-`cdp_url` 是 Chromium 的 WebSocket 端点，已改写为公开 origin：
-
-<ApiV2>
-
-```python
-BASE_URL = "http://127.0.0.1:18091"
-sb = Aio(BASE_URL)
-cdp_url = sb.get("/v2/browser/info")["cdp_url"]
-print(cdp_url)
-# -> ws://127.0.0.1:18091/cdp/devtools/browser/9ca46b6e-ab32-46b1-8e7e-7af3d540de4b
-```
-
-</ApiV2>
-
-<ApiV1>
-
-```python
-from agent_sandbox import Sandbox
-
-BASE_URL = "http://127.0.0.1:18091"
-client = Sandbox(base_url=BASE_URL)
-
-cdp_url = client.browser.get_info().data.cdp_url
-print(cdp_url)
-# -> ws://127.0.0.1:18091/cdp/devtools/browser/9ca46b6e-ab32-46b1-8e7e-7af3d540de4b
-```
-
-</ApiV1>
-
-`/cdp/` 路径由部署方提供，不是 daemon 提供。详见 [CDP 接入](/zh/daemon/basic/cdp)。
-
-## 用 Playwright 连接
-
-把 `cdp_url` 传给 `connect_over_cdp`：
+调用 `GET /v1/browser/info` 获取公开 `cdp_url`（HTTPS 与 WSS 反向代理下映射为 `wss://`，其余为 `ws://`）。地址可能携带访问凭据，请原样传给浏览器客户端，日志只记录是否已获取：
 
 <Tabs groupId="sdk-lang">
 <Tab label="Python">
 
 ```python
-import httpx
+from agent_sandbox import Sandbox
+
+BASE_URL = "http://127.0.0.1:8080"  # 设为客户端可访问的沙箱地址；本机预构建镜像示例使用 8080 端口
+client = Sandbox(base_url=BASE_URL)
+cdp_url = client.browser.get_info().data.cdp_url
+print("cdp_url received:", bool(cdp_url))
+# → cdp_url received: True
+```
+
+</Tab>
+<Tab label="TypeScript">
+
+```ts
+import { SandboxClient } from "@agent-infra/sandbox";
+
+const BASE_URL = "http://127.0.0.1:8080"; // 设为客户端可访问的沙箱地址；本机预构建镜像示例使用 8080 端口
+const client = new SandboxClient({ environment: BASE_URL });
+const info = await client.browser.getInfo();
+if (!info.ok || !info.body.data) throw new Error("failed to get browser info");
+const cdpUrl = info.body.data.cdp_url;
+console.log("cdp_url received:", Boolean(cdpUrl));
+// → cdp_url received: true
+```
+
+</Tab>
+<Tab label="curl">
+
+```bash
+BASE_URL="${BASE_URL:-http://127.0.0.1:8080}" # 设为客户端可访问的沙箱地址；本机预构建镜像示例使用 8080 端口
+# 启用鉴权时附带 -H "x-api-key: <key>"
+CDP_URL=$(curl -fsS "$BASE_URL/v1/browser/info" | python3 -c 'import json, sys; print(json.load(sys.stdin)["data"]["cdp_url"])')
+echo "cdp_url received: $([ -n "$CDP_URL" ] && echo yes || echo no)"
+```
+
+</Tab>
+</Tabs>
+
+## Playwright
+
+将完整 `cdp_url` 传给 `connect_over_cdp`（保留 `/cdp/` 前缀与查询参数），并复用已有 context 与 page，与 `/v1/browser/*` 共享同一 Chromium 实例：
+
+<Tabs groupId="sdk-lang">
+<Tab label="Python">
+
+```python
 from playwright.sync_api import sync_playwright
 
-BASE_URL = "http://127.0.0.1:18091"
-cdp_url = httpx.get(f"{BASE_URL}/v1/browser/info").json()["data"]["cdp_url"]
-
 with sync_playwright() as p:
-    browser = p.chromium.connect_over_cdp(cdp_url)
-    page = browser.contexts[0].pages[0]
+    page = p.chromium.connect_over_cdp(cdp_url).contexts[0].pages[0]
     page.goto("https://example.com")
     print(page.title())
     # → Example Domain
@@ -97,10 +76,7 @@ with sync_playwright() as p:
 ```ts
 import { chromium } from "playwright-core";
 
-const BASE_URL = "http://127.0.0.1:18091";
-const info = await fetch(`${BASE_URL}/v1/browser/info`).then((r) => r.json());
-
-const browser = await chromium.connectOverCDP(info.data.cdp_url);
+const browser = await chromium.connectOverCDP(cdpUrl);
 const page = browser.contexts()[0].pages()[0];
 await page.goto("https://example.com");
 console.log(await page.title());
@@ -110,30 +86,95 @@ console.log(await page.title());
 </Tab>
 </Tabs>
 
-Playwright 会保留 `/cdp/` 前缀和查询参数，因此 `cdp_url` 可以原样使用。
+## Puppeteer
 
-请获取现有的 context 和 page，不要重新启动浏览器。浏览器属于沙箱，并与 daemon 自己的 REST 工具共享。
-
-## 用 Puppeteer 连接
-
-用 `browserWSEndpoint`。Puppeteer 的 `browserURL` 会丢掉路径前缀：
+使用 `browserWSEndpoint` 传入完整地址（`browserURL` 会丢弃 `/cdp/` 前缀）：
 
 ```javascript
 import puppeteer from "puppeteer-core";
 
-const BASE_URL = "http://127.0.0.1:18091";
-
-const info = await fetch(`${BASE_URL}/v1/browser/info`).then((r) => r.json());
-const browser = await puppeteer.connect({ browserWSEndpoint: info.data.cdp_url });
+const browser = await puppeteer.connect({ browserWSEndpoint: cdpUrl }); // cdpUrl 取自第一步
 const [page] = await browser.pages();
 await page.goto("https://example.com");
 console.log(await page.title());
 // → Example Domain
 ```
 
-## 相关页面
+## 下载文件
 
-- [Browser Use](/zh/daemon/examples/browser-use) —— 只用 REST 调用驱动同一个 Chromium
-- [浏览器 API](/zh/daemon/basic/browser) —— 完整的 REST 工具清单、MCP 工具与 SDK 说明
-- [CDP 接入](/zh/daemon/basic/cdp) —— 部署方如何暴露 `/cdp/*`
-- [迁移：已移除的路由](/zh/daemon/start/migration#removed-routes) —— 被 CDP 取代的页面自动化路由
+客户端与沙箱跨主机时，浏览器下载落在沙箱文件系统内。先用 `POST /v1/file/mkdir` 创建沙箱下载目录，再通过 `Browser.setDownloadBehavior` 指定该目录，等待下载完成后用 `download_file` 拉回本地：
+
+<Tabs groupId="sdk-lang">
+<Tab label="Python">
+
+```python
+import httpx
+DOWNLOAD_DIR = "/tmp/cdp-downloads"
+mk = httpx.post(f"{BASE_URL}/v1/file/mkdir", json={"path": DOWNLOAD_DIR, "parents": True}).raise_for_status().json()
+assert mk["success"], mk["message"]
+
+with sync_playwright() as p:
+    context = p.chromium.connect_over_cdp(cdp_url).contexts[0]
+    page = context.pages[0]
+    cdp = context.new_cdp_session(page)
+    events = {}
+    cdp.on("Browser.downloadWillBegin", lambda e: events.update(name=e["suggestedFilename"]))
+    cdp.on("Browser.downloadProgress", lambda e: events.update(state=e["state"]))
+    cdp.send("Browser.setDownloadBehavior", {"behavior": "allow", "downloadPath": DOWNLOAD_DIR, "eventsEnabled": True})
+    page.set_content('<a id="dl" download="report.txt" href="data:text/plain,hello%20sandbox">Download</a>')
+    page.click("#dl")
+    for _ in range(40):  # 最多等待 10 秒
+        if events.get("state") != "completed":
+            page.wait_for_timeout(250)
+    assert events.get("state") == "completed", "download did not finish in time"
+
+file_name = events["name"]
+content = b"".join(client.file.download_file(path=f"{DOWNLOAD_DIR}/{file_name}"))
+with open(file_name, "wb") as f:
+    f.write(content)
+print(file_name, len(content))
+# → report.txt 13
+```
+
+</Tab>
+<Tab label="TypeScript">
+
+```ts
+import { writeFileSync } from "node:fs";
+const DOWNLOAD_DIR = "/tmp/cdp-downloads";
+const mk = await fetch(`${BASE_URL}/v1/file/mkdir`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ path: DOWNLOAD_DIR, parents: true }),
+});
+const mkBody = (await mk.json()) as { success?: boolean; message?: string };
+if (!mk.ok || !mkBody.success) throw new Error(mkBody.message ?? `mkdir failed: ${mk.status}`);
+
+const cdp = await browser.contexts()[0].newCDPSession(page);
+let fileName = "", state = "";
+cdp.on("Browser.downloadWillBegin", (e) => (fileName = e.suggestedFilename));
+cdp.on("Browser.downloadProgress", (e) => (state = e.state));
+await cdp.send("Browser.setDownloadBehavior", { behavior: "allow", downloadPath: DOWNLOAD_DIR, eventsEnabled: true });
+await page.setContent('<a id="dl" download="report.txt" href="data:text/plain,hello%20sandbox">Download</a>');
+await page.click("#dl");
+for (let i = 0; i < 40 && state !== "completed"; i++) await page.waitForTimeout(250); // 最多等待 10 秒
+if (state !== "completed") throw new Error("download did not finish in time");
+
+const dl = await client.file.downloadFile({ path: `${DOWNLOAD_DIR}/${fileName}` });
+if (!dl.ok) throw new Error("download failed");
+const bytes = Buffer.from(await dl.body.arrayBuffer());
+writeFileSync(fileName, bytes);
+console.log(fileName, bytes.length);
+// → report.txt 13
+await browser.close(); // 仅断开 CDP 连接
+```
+
+</Tab>
+</Tabs>
+
+## 相关文档
+
+- [浏览器自动化](/zh/daemon/examples/browser-use)：Playwright 端到端网页交互示例
+- [浏览器 API](/zh/daemon/basic/browser)：`/v1/browser/*` 标签页、Cookie、截图与网络日志
+- [CDP 接入](/zh/daemon/basic/cdp)：网关与反向代理暴露 `/cdp/*`
+- [文件操作](/zh/daemon/examples/file-ops)：通过 `/v1/file/download` 下载文件

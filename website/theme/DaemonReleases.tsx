@@ -1,6 +1,4 @@
-// Daemon release page: everything on it comes from the index.json that
-// scripts/publish-aiod.sh writes next to the binaries, so a release shows up
-// here the moment it is published and nothing is written by hand.
+// The release index supplies the version history, download links and checksums.
 import { type ReactNode, useEffect, useState } from 'react';
 import './DaemonReleases.css';
 
@@ -34,7 +32,7 @@ const TEXT = {
     loading: 'Loading releases…',
     failed: 'Could not load the release index',
     latest: 'Latest',
-    install: 'Install the latest daemon on Linux x86_64',
+    install: 'Install the latest daemon on Linux x86_64 / arm64',
     downloads: 'Downloads',
     releases: 'All releases',
     prerelease: 'pre-release',
@@ -51,7 +49,7 @@ const TEXT = {
     loading: '正在加载版本列表…',
     failed: '无法加载版本索引',
     latest: '最新版本',
-    install: '在 Linux x86_64 上安装最新 daemon',
+    install: '在 Linux x86_64 / arm64 上安装最新版 aiod',
     downloads: '下载',
     releases: '全部版本',
     prerelease: '预发布',

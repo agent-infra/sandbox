@@ -2,22 +2,22 @@
   {
     "type": "file",
     "name": "agent-call-sandbox",
-    "label": "Agent Calls the Sandbox"
+    "label": "Sandbox Integration for Agents"
   },
   {
     "type": "file",
     "name": "mcp",
-    "label": "MCP"
+    "label": "MCP Tool Calls"
   },
   {
     "type": "file",
     "name": "browser-cdp",
-    "label": "Browser (CDP)"
+    "label": "CDP Connections"
   },
   {
     "type": "file",
     "name": "browser-use",
-    "label": "Browser Use"
+    "label": "Browser Automation"
   },
   {
     "type": "file",
@@ -37,6 +37,6 @@
   {
     "type": "file",
     "name": "computer-use",
-    "label": "Computer Use"
+    "label": "Desktop Automation"
   }
 ]

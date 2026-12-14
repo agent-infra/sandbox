@@ -1,160 +1,93 @@
 # Jupyter
 
-`/v1/jupyter` runs Python in a real IPython kernel. It covers what the native Python REPL cannot, at the cost of a heavier process:
+![Jupyter execution](/architecture/aiod-jupyter-kernel.svg)
 
-- Rich output (`display_data` mime bundles, such as matplotlib PNGs)
-- IPython magics
-- A choice of installed Python versions
+Use `/v1/jupyter/execute` to run Python cells and read text, plots, or exceptions.
 
-`aiod` implements this itself: it spawns `ipykernel` and speaks the Jupyter kernel protocol to it directly. No Jupyter server is involved, and nothing else needs to run.
+## Requirements
 
-![](/architecture/aiod-jupyter-kernel.svg)
+- On Unix, install the embedded kernel with `pip install ipykernel` in the target Python environment before starting `aiod`.
+- Windows requires an external Jupyter service. On any platform, a reachable `AIO_JUPYTER_ENDPOINT` takes precedence over the embedded kernel.
+- Without a backend, execution returns 501. The session routes can still list and delete native Python sessions created by the [Code Interpreter](/daemon/basic/code).
 
-## What it needs
-
-The Python interpreter `aiod` selects must import `ipykernel` (`pip install ipykernel`). The daemon probes this once and keeps the result for its lifetime, so install `ipykernel` before starting the daemon. After installation, `GET /v1/capabilities` reports `code_interpreter.jupyter_backend: "kernel"` and lists `python_kernels`.
-
-Without it, the `/v1/jupyter/*` routes are unavailable and explain how to fix the issue; `/v1/code/info` also does not advertise a `jupyter` kind.
-
-If `AIO_JUPYTER_ENDPOINT` is set and reachable, the external Jupyter server takes precedence over the embedded kernel, and the daemon proxies `/v1/jupyter` to it as is.
-
-## Run a cell
-
-Post the cell source and read the notebook outputs from the response:
+## Execute code
 
 ```bash
-curl -X POST "$BASE_URL/v1/jupyter/execute" \
+curl "$BASE_URL/v1/jupyter/execute" \
   -H "Content-Type: application/json" \
-  -d '{"code": "from IPython.display import HTML\nHTML(\"<b>hi</b>\")"}'
+  -d '{"code": "print(6 * 7)"}'
 ```
 
-Request body:
+> [!IMPORTANT]
+> A nonempty `session_id` makes execution stateful by default. Later cells can reuse the session's variables. Set `stateful: false` for a one-off run.
 
-```json
-{
-  "code": "from IPython.display import HTML\nHTML(\"<b>hi</b>\")"
-}
-```
-
-`data` is:
-
-- `code` — the code that ran
-- `status` — `ok`, `error`, or `timeout`
-- `execution_count` — the kernel's cell counter
-- `outputs` — notebook output objects (`stream`, `execute_result`, `display_data`, `error`)
-- `session_id` — the session that ran it; `null` for a one-off
-- `kernel_name` — the kernel that ran it
-- `msg_id` — the Jupyter message id of the request
-
-Every key is present on every output object, `null` where it does not apply, so a client can read `outputs[i].text` or `outputs[i].data` without branching on the type first.
-
-The body takes these fields:
-
-| Field | Values | Meaning |
-| --- | --- | --- |
-| `code` | required | Cell source; an empty one runs and answers `ok` |
-| `session_id` | optional | Continues in the same namespace when reused |
-| `stateful` | `true` | Returns a session id when true |
-| `kernel_name` | one of `available_kernels`, default first | Which installed kernel runs the cell |
-| `timeout` | 1–900 s (default 30) | A cell that exceeds it is interrupted |
-| `cwd` | optional | Fixed at kernel start; a new value starts a new kernel |
-
-A `kernel_name` this daemon does not support is a `422`: `unknown kernel 'ir'; available: python3, python3.14`. A `cwd` that is not a directory is not a rejection — the cell returns `200` with `success: false` and a `DirectoryError` output naming the path.
+| Request field | Use |
+| :-- | :-- |
+| `code` | Required. Python code to run |
+| `stateful` | Without a `session_id`, cells run once by default. Pass `true` to generate a session ID |
+| `kernel_name` | Defaults to the first available kernel. An invalid name returns 422 |
+| `cwd` | Sets the embedded kernel's working directory at creation. A missing directory returns 200 with `success: false` and a `DirectoryError` output |
+| `timeout` | Execution limit in seconds, from 1 to 900. Defaults to 30 |
 
 ## Kernel info
 
-```bash
-curl "$BASE_URL/v1/jupyter/info"
-```
+Read `available_kernels` from `GET /v1/jupyter/info` for valid `kernel_name` values. When the embedded kernel is ready, `GET /v1/capabilities` reports `code_interpreter.jupyter_backend: "kernel"`.
 
-`available_kernels` is probed, not declared: every name in it is one a request may pass as `kernel_name`. The reply also carries a `description` and a `kernel_detection` line for a human reading the raw JSON.
+## Output formats
 
-## What comes back
+The value of `data.status` is `ok`, `error`, or `timeout`. For each item in `data.outputs`, use `output_type` to select the fields to read.
 
-An output object is one of four shapes:
+| `output_type` | Fields to read | Source |
+| :-- | :-- | :-- |
+| `stream` | `name`, `text` | `stdout` and `stderr`, including `print()` output |
+| `execute_result` | `data`, `execution_count` | Value of the final expression in a cell |
+| `display_data` | `data` by MIME type | `display()` or an inline plot. `image/png` holds a base64-encoded image |
+| `error` | `ename`, `evalue`, `traceback` | Exception raised during execution |
 
-| `output_type` | Carries | Produced by |
-| --- | --- | --- |
-| `stream` | `name` (`stdout` or `stderr`) and `text` | `print`, and magics such as `%time` |
-| `execute_result` | A `data` mime bundle and `execution_count` | The cell's last expression |
-| `display_data` | A `data` mime bundle, `image/png` included | `display()`, and `%matplotlib inline` figures |
-| `error` | `ename`, `evalue`, `traceback` | A raised exception; `status` becomes `error` |
-
-Matplotlib needs `%matplotlib inline` for the PNG: with a plain `Agg` backend the figure goes to a file and the cell returns no `display_data`.
+Set `BASE_URL` to your sandbox URL. The first cell saves a title. The second reuses it and returns HTML.
 
 ```python
+from uuid import uuid4
+from agent_sandbox import Sandbox
+
 client = Sandbox(base_url=BASE_URL)
-
-# 1. Open a session and load the data in it.
-client.jupyter.execute_code(
-    session_id="report",
-    code="import pandas as pd\ndf = pd.DataFrame({'v': [120, 135, 150]})",
-)
-
-# 2. A chart comes back as a PNG in display_data.
-run = client.jupyter.execute_code(
-    session_id="report",
-    code="%matplotlib inline\ndf.plot()",
-    timeout=120,
-).data
-for out in run.outputs:
-    print(out.output_type, sorted((out.data or {}).keys()))
-
-# 3. End the session; its kernel goes with it.
-client.jupyter.delete_session("report")
+sid = uuid4().hex
+try:
+    client.jupyter.execute_code(session_id=sid, code='title = "Report"')
+    result = client.jupyter.execute_code(
+        session_id=sid,
+        code="from IPython.display import HTML, display\ndisplay(HTML(f'<b>{title}</b>'))",
+    ).data
+    for out in result.outputs:
+        if out.output_type == "display_data" and out.data:
+            print(out.data.get("text/html"))
+finally:
+    client.jupyter.delete_session(sid)
 ```
 
-`image/png` is base64, about 27 KB for that plot. A file the cell writes instead is an ordinary file: read it back through the [file plane](/daemon/basic/file).
+## Sessions
 
-## One-off or session
+The embedded backend reuses a kernel by `kernel_name` and `session_id`. All paths below are relative to `/v1/jupyter`.
 
-Without `session_id` or `stateful: true`, the cell is a one-off. It runs on a kernel taken from the warm pool, or spawned for the request; that kernel is terminated afterwards, so a name defined by one one-off is a `NameError` in the next.
+| Route | Use |
+| :-- | :-- |
+| `POST /sessions/create` | Create a session with optional `kernel_name`, `cwd`, and `session_id` |
+| `GET /sessions` | List embedded kernel and native Python sessions |
+| `GET /sessions/{session_id}` | Read a session. An unknown ID returns 404 |
+| `DELETE /sessions/{session_id}` | End matching embedded and native sessions. An unknown ID returns 200 with `success: false` |
+| `DELETE /sessions` | End all sessions and return `cleaned_sessions` |
+| `POST /sessions/{session_id}/interrupt`, `POST /sessions/{session_id}/restart` | External backend only. The embedded kernel returns 501. To restart it, delete and recreate the session |
 
-Send `stateful: true` to receive a generated session id, or name your own `session_id`: either way the next call carrying that id continues in the same namespace. A session owns one kernel for its whole life, and `execution_count` keeps counting across its calls.
+### Native backend isolation
 
-| Route | Purpose | Notes |
-| --- | --- | --- |
-| `POST /v1/jupyter/sessions/create` | Open one up front | Takes `kernel_name`, `cwd`, `session_id` |
-| `GET /v1/jupyter/sessions` | List them | Each entry has `kernel_name`, `cwd`, `state` |
-| `GET /v1/jupyter/sessions/{id}` | Read one | An unknown id is a `404` |
-| `DELETE /v1/jupyter/sessions/{id}` | End one | An unknown id is a `200` with `success: false` |
-| `DELETE /v1/jupyter/sessions` | End all of them | Answers `cleaned_sessions` |
-
-There is no session interrupt or restart: a cell past its `timeout` is interrupted on its own, and `DELETE` is how a session ends. Those two paths answer `501` saying so.
-
-The session table is keyed by kernel and id together, so `s1` on the default kernel and `s1` on another are two namespaces; the second is listed under the composite key `python3.14:s1`. Where this kernel also serves the [Code](/daemon/basic/code) route, the same id there reaches the session's namespace.
-
-A kernel's working directory is fixed when it starts. A request whose `cwd` differs from every pooled kernel's starts a new kernel; pooled kernels are never moved.
+When both routes use the embedded kernel, stateful `/v1/code/execute` calls and `/v1/jupyter/execute` can share variables. Prebuilt images default to `AIO_CODE_BACKEND=native`, which keeps variables separate between the routes.
 
 ## Timeouts and limits
 
-When a cell exceeds its `timeout`, the daemon sends `interrupt_request` on the control channel. It waits 2 s, then terminates the kernel. A kernel that stops in time keeps its session, and the cell reports `status: "timeout"` — a `KeyboardInterrupt` output, then `execution timed out after 2000ms and was interrupted`.
+- On timeout, `aiod` interrupts the cell and waits 2 seconds. If it stops in time, variables survive. Otherwise, it terminates the kernel and releases the session.
+- Cell output is capped at 2,000,000 characters. Long streams are truncated. An oversized result or image is replaced with a truncation notice.
+- Each active kernel uses memory. The embedded backend defaults to 20 sessions (`AIO_KERNEL_MAX_SESSIONS`) and a 300-second idle timeout (`AIO_KERNEL_SESSION_TIMEOUT_SECS`), which you can tune to limit memory usage. At capacity it evicts the least recently used idle session, or the least recently used session if all are busy.
 
-A kernel that ignores the interrupt is terminated and its session is dropped.
+## Related documentation
 
-Output is capped at 2,000,000 characters per cell. A stream that crosses the cap keeps its head, a `stderr` stream carrying `[output truncated at 2000000 characters]` follows, and the cell's later outputs still arrive, within a further 64 KiB. Only stream text can be cut that way: a single result or image over the cap is dropped whole, leaving the note by itself.
-
-| | Default | Variable |
-|---|---|---|
-| Concurrent sessions | 5 | `AIO_KERNEL_MAX_SESSIONS` |
-| Idle timeout | 300 s | `AIO_KERNEL_SESSION_TIMEOUT_SECS` |
-| Warm kernels | 0 | `AIO_KERNEL_PREWARM` |
-
-A sixth request answers `429` with `Maximum number of kernel sessions (5) reached`. Existing sessions are never evicted.
-
-A kernel holds about 60 MB of memory. These limits are tighter than the native REPL's 20 sessions and 1800 s.
-
-With a warm pool, the first cell after boot answers in about 90 ms instead of 1.4 s. The pool fills at boot and refills in the background after each use.
-
-## Memory usage
-
-Same limits (0.5 CPU, 0.5 GiB) for `aiod` and the 1.x image: `aiod` runs nginx and one warm kernel, the 1.x image has Jupyter on and browser/VNC off.
-
-![](/architecture/aiod-jupyter-footprint.svg)
-
-The kernel itself is similar in size; the difference is the surrounding services. Idle, `aiod` uses 69.8 MB and the 1.x image 248.4 MB.
-
-## Related
-
-- [Code](/daemon/basic/code) — the unified code route and how the Python backend is chosen
-- [Node.js](/daemon/basic/nodejs) — the JavaScript REPL
+[Code Interpreter](/daemon/basic/code) · [Node.js](/daemon/basic/nodejs)

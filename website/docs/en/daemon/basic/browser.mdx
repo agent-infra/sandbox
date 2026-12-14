@@ -1,240 +1,112 @@
-import { ApiV1, ApiV2 } from '@theme';
-
 # Browser API
 
-aiod attaches to an existing Chromium; it does not launch the browser. Two environment variables decide where it attaches:
+![Browser connections](/architecture/aiod-browser-cdp.svg)
 
-| Variable | Default | Meaning |
-| --- | --- | --- |
-| `BROWSER_REMOTE_DEBUGGING_HOST` | `127.0.0.1` | Host carrying Chromium's debugging port |
-| `BROWSER_REMOTE_DEBUGGING_PORT` | `9222` | Chromium's debugging port |
+Use `/v1/browser/*` to take screenshots and manage tabs and cookies. Connect Playwright or Puppeteer to Chromium over CDP.
 
-Use a CDP client such as Playwright or Puppeteer, or call the REST API directly. `/v1/browser/*` and `/v2/browser/*` use the same request bodies. The exception is desktop input: v1 uses `POST /v1/browser/actions`, while v2 uses `/v2/computer`. See [**Computer Use**](/daemon/basic/display).
+> [!NOTE]
+> These examples target Linux. For the CDP endpoint on Windows images, see [Windows support](/daemon/basic/windows#browser-access).
 
-![](/architecture/aiod-browser-cdp.svg)
+Prebuilt Linux images include Chromium. For standalone aiod, start Chromium with remote debugging enabled. aiod connects to `127.0.0.1:9222` by default. Override the address with `BROWSER_REMOTE_DEBUGGING_HOST` and `BROWSER_REMOTE_DEBUGGING_PORT`.
 
-## What it needs
+## Browser status
 
-<ApiV2>
+Read `data.browser.status` from `GET /v1/capabilities`. On `aio-computer`, this check leaves the browser stopped if it has yet to start.
 
-`GET /v2/sandbox` reports the browser capability in `capabilities.browser`:
+| Status | Meaning |
+| :-- | :-- |
+| `ready` | The browser is reachable or starts on first connection |
+| `degraded` | The browser is installed but CDP is unreachable |
+| `absent` | No browser or reachable CDP endpoint was found |
 
-</ApiV2>
+## CDP connections
 
-<ApiV1>
-
-`GET /v1/capabilities` reports it in `browser.status`:
-
-</ApiV1>
-
-| Status | When | What still answers |
-| --- | --- | --- |
-| `ready` | CDP answers on the debugging port | Every route |
-| `degraded` | A browser executable was found, CDP is unreachable | `info`, `network/requests` |
-| `absent` | Neither is there | `info`, `network/requests` |
-
-Below `ready`, the other tools are unavailable. See [Sandbox](/daemon/basic/sandbox).
-
-## CDP
-
-### Get the CDP URL
-
-aiod asks the Chromium at `BROWSER_REMOTE_DEBUGGING_HOST:PORT` for `/json/version`, takes its `webSocketDebuggerUrl`, and rewrites it from the request headers:
-
-| Part | Taken from |
-| --- | --- |
-| Host | `X-Forwarded-Host`, or `Host` when absent |
-| Scheme | `wss` when `X-Forwarded-Proto` is `https`, otherwise `ws` |
-| Path prefix | `X-Forwarded-Prefix`, empty when absent |
-
-<ApiV2>
+Set `BASE_URL` to the sandbox URL your client can reach. The local prebuilt image example uses `http://127.0.0.1:8080`. For standalone deployments, local clients can connect directly to Chromium's debugging endpoint; for access through a gateway, configure `/cdp/*` forwarding as described in [CDP access](/daemon/basic/cdp#standalone-deployment).
 
 ```bash
-# BASE_URL=https://sandbox.example.com
-curl "$BASE_URL/v2/browser/info"
+curl -fsS "$BASE_URL/v1/browser/info"
 ```
 
-</ApiV2>
+Pass `data.cdp_url` from the response to your client. If it contains a placeholder, query again after Chromium starts. See [CDP access](/daemon/basic/cdp) and the [Playwright and Puppeteer examples](/daemon/examples/browser-cdp).
 
-<ApiV1>
+## REST API
 
-```bash
-# BASE_URL=https://sandbox.example.com
-curl "$BASE_URL/v1/browser/info"
-```
+The prebuilt gateway on port 8080 forwards `/v1/browser/tabs`, `/v1/browser/cookies`, `/v1/browser/network`, and `/v1/browser/page/*` to the browser service. Standalone aiod listens on port 18091 by default. See [Gateway Differences](#gateway-differences) and the [API reference](/daemon/api).
 
-</ApiV1>
+### Screenshots
 
-```json
-{
-  "data": {
-    "cdp_url": "wss://sandbox.example.com/cdp/devtools/browser/46164812-5f92-4ec5-891a-8c138aeb93a4",
-    "cdp_ui_url": null
-  }
-}
-```
+`GET /v1/browser/screenshot` returns image bytes. The default format is PNG, with dimensions in the `x-image-width` and `x-image-height` response headers.
 
-When Chromium does not answer, `cdp_url` still comes back in the same shape as a placeholder; call again once it recovers.
-
-Playwright and Puppeteer connect to `cdp_url` directly; see [Browser (CDP)](/daemon/examples/browser-cdp). Reverse proxies, path prefixes, and key parameters are covered on [CDP Access](/daemon/basic/cdp).
-
-### Send a raw CDP command
-
-| Route | Purpose | Notes |
-| --- | --- | --- |
-| `POST /cdp` | Send one raw CDP command | The result lands in `data` |
-
-Use it for what REST does not cover. For a sequence of commands, connect over `cdp_url` instead.
-
-## REST tools
-
-For actions that don't need a full CDP client, aiod serves a small REST set. Every route returns the standard `{success, message, data}` envelope; full schemas are in the [API Reference](/daemon/api).
-
-<ApiV2>
-
-The routes sit under `/v2/browser`:
-
-</ApiV2>
-
-<ApiV1>
-
-The routes sit under `/v1/browser`:
-
-</ApiV1>
-
-`navigate`, `evaluate`, `snapshot`, `click`, `fill`, `upload`, and `cdp` accept `tab_id` and use the first tab without it. `screenshot` does not accept `tab_id` and always captures the first tab.
-
-### Navigate and evaluate
-
-| Route | Purpose | Notes |
-| --- | --- | --- |
-| `POST /navigate` | Load a URL, or move through history | Takes `url` or `history`; `url` wins if both arrive |
-| `POST /evaluate` | Run JavaScript in the page's main world | Returns the value; `await_promise` waits for a Promise |
-
-```json
-{
-  "url": "https://example.com",
-  "wait_until": "load"
-}
-```
-
-- `wait_until` is `load`, `domcontentloaded`, `networkidle`, or `commit`; the default is `load`.
-- `timeout` defaults to 30 seconds; a timeout answers `503`, and the tab remains usable.
-- `history` accepts `back`, `forward`, or `reload`.
-- `evaluate` puts the result in `data.value` and JavaScript exceptions in `data.exception`; the HTTP status stays `200`.
-
-### Take a screenshot
-
-| Route | Purpose | Notes |
-| --- | --- | --- |
-| `GET /screenshot` | Capture the current page | The response body is the image |
-
-`format` is `png` (default), `jpeg`, or `jpg`; `quality` is 0–100 for jpeg and defaults to 85. `full_page=true` captures the whole scrollable page. PNG responses carry `x-image-width` and `x-image-height`.
-
-### Page snapshots
-
-| Route | Purpose | Notes |
-| --- | --- | --- |
-| `POST /snapshot` | Return the page structure | `interactive_only` keeps actionable elements |
-| `POST /click` | Click an element | By `ref` or CSS `selector` |
-| `POST /fill` | Fill an input | By `ref` or CSS `selector` |
-| `POST /upload` | Upload a file | By `ref` or CSS `selector` |
-
-A `ref` comes from `snapshot`. Take a new snapshot after each navigation; refs from the old document are no longer valid.
+| Parameter | Usage |
+| :-- | :-- |
+| `format` | Choose `png`, `jpeg`, or `jpg` |
+| `quality` | Set JPEG quality from 0 to 100 (default 85) |
+| `full_page` | Set to `true` to capture the entire scrollable page |
 
 ### Tabs
 
-| Route | Purpose | Notes |
-| --- | --- | --- |
-| `GET /tabs` | List tabs | Each entry has `id`, `title`, `url`, `type` |
-| `POST /tabs` | Open a tab | `url` is optional and defaults to `about:blank` |
-| `POST /tabs/{tab_id}/activate` | Bring a tab to the front | Moves it to the head of the list; an unknown id is a `404` |
-| `DELETE /tabs/{tab_id}` | Close a tab | An unknown id is a `404` |
+| Route | Use |
+| :-- | :-- |
+| `GET /v1/browser/tabs` | List open tabs |
+| `POST /v1/browser/tabs` | Open `url` or default to `about:blank` |
 
-A new tab goes to the head of the list and becomes the default target.
+The gateway SDK exposes tab operations through `browser_tabs` in Python and `browserTabs` in TypeScript. On standalone aiod, use the returned `id` to activate or close a tab.
 
 ### Cookies
 
-| Route | Purpose | Notes |
-| --- | --- | --- |
-| `POST /cookies` | Set cookies | Body is `cookies`, a list; the reply counts them |
-| `GET /cookies` | Read them back | Narrows by `url` or `domain` |
-| `DELETE /cookies` | Delete one, or all of them | `name` plus `url` or `domain`, or `all=true` |
+> [!WARNING]
+> On port 8080, `DELETE /v1/browser/cookies` clears all cookies, even with `name` or `url`. To delete a specific cookie, call `Network.deleteCookies` over CDP.
 
-The shape is CDP's own. A cookie needs a `name` and either a `url` or a `domain` with a `path`; the other fields are optional.
+| Route | Use |
+| :-- | :-- |
+| `POST /v1/browser/cookies` | Send a `cookies` array with `name`, `value`, and either `url` or the pair `domain` and `path` for each entry |
+| `GET /v1/browser/cookies` | Read cookies by URL or domain using the filters in [Gateway Differences](#gateway-differences) |
 
-### The request log
+### Network request logs
 
-| Route | Purpose | Notes |
-| --- | --- | --- |
-| `GET /network/requests` | Read-only log of page requests | `limit` caps the result, `clear=true` empties the buffer after reading |
-
-Collection starts on the first call and keeps the latest 300 requests. Interception and header rewriting are not supported.
+`GET /v1/browser/network/requests` returns page request logs. Set `limit` to cap the number of entries.
 
 ### Window size
 
-| Route | Purpose | Notes |
-| --- | --- | --- |
-| `POST /config` | Resize the browser window over CDP | `resolution` must be a supported size; other values answer `422` |
+Pass a supported `resolution` to `POST /v1/browser/config` to resize the window. Omitting it keeps the current size. An unsupported value returns 422.
 
-Omitting `resolution` leaves the window unchanged.
+### Gateway Differences
 
-### Error semantics
+| Operation | Port 8080 gateway | Standalone aiod |
+| :-- | :-- | :-- |
+| List tabs | Use the numeric `index`, with each new tab appended and marked `is_active: true` | Use the returned `id` to select a target in Chromium's reported order |
+| Activate tab | `PUT /v1/browser/tabs/{index}/activate` | `POST /v1/browser/tabs/{tab_id}/activate` |
+| Close tab | `DELETE /v1/browser/tabs/{index}` | `DELETE /v1/browser/tabs/{tab_id}` |
+| Missing tab | An out-of-range index returns HTTP 200 with `success: false` | An unknown ID returns 404 |
+| Read cookies | Filter by `urls` only | Filter by `url` or `domain` |
+| Delete cookies | Clears all cookies | Use `name` with `url` or `domain` to delete one, or `all=true` to clear all |
+| Collect logs | Collection starts when the browser tools connect and retains the latest 1,000 entries by default | Collection starts on the first query and retains the latest 300 entries |
+| Clear logs | The read endpoint accepts only `filter` and `limit`; it does not support `clear=true` | `clear=true` clears the log after reading |
 
-| Status | Meaning |
-| --- | --- |
-| `400` | A required parameter is missing or the body is not JSON |
-| `404` | An element or tab does not exist |
-| `422` | A parameter value is unsupported |
-| `503` | CDP is unreachable, navigation timed out, or CDP execution failed |
+A gateway query returns the latest 100 entries by default and accepts `filter`. For incremental reads, track the last processed entry on the client.
 
-JavaScript exceptions are not HTTP errors: `evaluate` answers `200` with `data.exception`.
+### Error handling
+
+| Status | Cause |
+| :-- | :-- |
+| 400 | Invalid parameter combination, such as an empty `cookies` array on standalone aiod |
+| 404 | Unknown tab on standalone aiod, or a missing route |
+| 422 | Invalid JSON, invalid fields, or an unsupported value |
+| 503 | CDP is unreachable or the operation failed |
 
 ## Desktop actions
 
-Real mouse and keyboard events run on the `computer-use` worker rather than on the page, and answer `503` when it is not running.
-
-<ApiV2>
-
-Call `POST /v2/computer/actions`; see [Computer Use](/daemon/basic/display).
-
-</ApiV2>
-
-<ApiV1>
-
-Call `POST /v1/browser/actions`; see [Computer Use](/daemon/basic/display).
-
-</ApiV1>
+Send system mouse and keyboard input to `POST /v2/computer/actions` or its alias `POST /v1/browser/actions`. An unavailable desktop service returns 503. See [Desktop automation](/daemon/basic/display).
 
 ## MCP tools
 
-An MCP-capable agent calls browser tools through `/mcp`. The daemon itself carries `browser_get_info`, plus `browser_gui_screenshot` and `browser_gui_execute_action` when computer-use is available.
+Use `tools/list` to see available tools. `browser_get_info` returns connection details. Enabling the desktop proxy adds `browser_gui_screenshot` and `browser_gui_execute_action`. See the [MCP examples](/daemon/examples/mcp) and [page interaction tools](/guide/basic/browser).
 
-The AIO image runs [`@agent-infra/mcp-server-browser`](https://github.com/bytedance/UI-TARS-desktop/tree/main/packages/agent-infra/mcp-servers/browser) on loopback and registers it as an upstream of `/mcp`, which is where the image's page-level `browser_*` navigation tools come from. See [MCP](/daemon/examples/mcp) for how registration works.
+## Human takeover
 
-## CDP, REST tools, or MCP
+Prebuilt images provide two viewers through the port 8080 gateway. After sign-in, the agent can continue in the same session. See [Human takeover](/daemon/basic/display#human-takeover).
 
-All three operate on the same Chromium:
-
-| Way in | Gives | Costs |
-| --- | --- | --- |
-| CDP client | Full page automation | A CDP client and WebSocket |
-| REST API | Common browser operations | One operation per request |
-| MCP | Browser operations as tools | An MCP client |
-
-Use CDP for full page automation, REST for common operations, and MCP when the agent already speaks MCP.
-
-## Human in the loop
-
-A person can watch or take over the Chromium the agent is driving. Both viewers attach to the same browser environment:
-
-| Viewer | Path | Shows |
-| --- | --- | --- |
-| noVNC | `/vnc/index.html?autoconnect=true` | The whole desktop: Chromium, dialogs, other windows |
+| Viewer | Path | Scope |
+| :-- | :-- | :-- |
+| noVNC | `/vnc/index.html?autoconnect=true` | The entire desktop, including system dialogs |
 | DevTools | `/browser-ui`, `/cdp/devtools/*` | The current Chromium page |
-
-noVNC attaches to the desktop, not to one browser window, so the file dialog, the address bar and other application windows are all reachable, and the desktop survives a Chromium restart. The noVNC page embeds in an iframe.
-
-Person and agent share one browser state: after a login completed in noVNC, the agent's next `snapshot` reads the logged-in page.
-
-The daemon serves the API only; the image's gateway serves the noVNC and DevTools pages. Deployment and access are described on [**Computer Use**](/daemon/basic/display#human-in-the-loop).

@@ -1,12 +1,10 @@
 # Authentication
 
-aiod supports one optional startup key.
+`aiod` runs without authentication by default, leaving every route open, which suits local use only. For production or non-local access, use `AIO_API_KEY` to verify callers and `AIO_ALLOWED_ORIGINS` to restrict browser origins.
 
-When no key is configured, every route is open and aiod is fully exposed. Bind it to `127.0.0.1`, or put a gateway with its own authentication in front.
+## API key authentication
 
-## Starting with an API key
-
-The flag and the environment variable set the same key:
+Set the key at startup with `--api-key` or `AIO_API_KEY`. Prebuilt images also accept `SANDBOX_API_KEY`, which takes precedence when both are set.
 
 ```bash
 aiod start --api-key my-secret-key
@@ -14,9 +12,7 @@ aiod start --api-key my-secret-key
 AIO_API_KEY=my-secret-key aiod start
 ```
 
-## Sending the API key
-
-Three equivalent forms:
+Requests can send the key in any of three ways:
 
 ```bash
 curl "$BASE_URL/v1/sandbox" -H "Authorization: Bearer my-secret-key"
@@ -24,78 +20,43 @@ curl "$BASE_URL/v1/sandbox" -H "x-api-key: my-secret-key"
 curl "$BASE_URL/v1/sandbox?api_key=my-secret-key"
 ```
 
-| Channel | When to use it | Notes |
-| --- | --- | --- |
-| `Authorization: Bearer` | The default for an HTTP client | A standard bearer token |
-| `x-api-key` | A client that already speaks this header | The prebuilt images' gateway also accepts `X-AIO-API-Key` |
-| `?api_key=` | Only where headers are impossible | Deprecated; percent-decoded before the compare |
+> [!WARNING]
+> URL credentials can leak into access logs, browser history, and `Referer`. Use `?api_key=` only when headers are unavailable, such as browser-native WebSockets or VNC pages.
 
-Every channel is compared in constant time, so neither the key's length nor how far a guess matched shows up in response timing.
+When an API key is configured, protected HTTP requests and WebSocket handshakes require a valid key or return 401. Clients can access these paths without a key:
 
-A credential in a URL can leak into access logs, browser history, and the `Referer` of a later request.
+- `/`, `/health`, `/v1/ping`
+- OpenAPI documents: `/openapi.json`, `/v1/openapi.json`, `/v2/openapi.json`
 
-Use the query form only when a request header is not possible, such as with a browser-native WebSocket or a VNC page:
+Exemptions match the exact canonical path: subpaths (such as `/health/details`), trailing slashes, encoded separators (`%2f`, `%5c`), and `..` variants all require authentication. Send a valid key for protected endpoints such as `/metrics`.
 
-```text
-{ws_base_url}/v1/shell/ws?session_id=SESSION_ID&api_key=my-secret-key
-```
+## Origin policy and request flow
 
-A WebSocket is authenticated before the upgrade. Without a valid key, the handshake answers `401` instead of opening and closing.
+![Origin check, API key and credential isolation](/architecture/aiod-auth-cors.svg)
 
-Except on the public routes below, every request without a valid key answers `401` with the standard envelope:
+`aiod` and `computer-use` check the Origin of HTTP requests and WebSocket handshakes before checking the API key. `AIO_ALLOWED_ORIGINS` sets the allowed origins:
 
-```json
-{
-  "success": false,
-  "message": "Unauthorized",
-  "data": null,
-  "hint": null
-}
-```
+- Values: `*`, a comma-separated list (`https://app.example,https://admin.example`), or a JSON array.
+- Fallback: when unset, `ORIGINS` is read; when neither is set, all origins are allowed.
+- Startup check: an explicit empty value (`""`, `[]`), empty items, or `*` mixed with explicit origins abort startup without falling back to `ORIGINS`.
+- Allowed: allowlist matches echo `Origin` with `Vary: Origin`, and valid `OPTIONS` preflights return 204. Requests without an `Origin` header skip the origin check; protected endpoints still require a valid API key when authentication is enabled.
+- Rejected: origins that are not allowlisted, empty, or sent in multiple `Origin` headers return 403 (`origin_not_allowed`).
 
-## Public routes
+> [!WARNING]
+> An Origin policy only guards against cross-origin browser abuse and does not replace the API key. Never expose the unauthenticated Chromium CDP port (default 9222) to untrusted networks.
 
-These skip the key check:
+## Credential isolation and execution identity
 
-- `/`
-- `/health`
-- `/v1/ping`
-- `/v1/openapi.json`
-- `/v2/openapi.json`
-- `/internal/auth`
+When `aiod` and `computer-use` start a child process, they remove `AIO_API_KEY`, `SANDBOX_API_KEY`, and `JWT_PUBLIC_KEY` from its environment. Commands and code do not inherit these variables from the parent process.
 
-Public paths match by prefix. For example, `/health` also covers `/health/details`, while `/` covers only itself and cannot exempt the whole API.
+`AIO_DEFAULT_USER` affects the account used to run commands and the ownership of files. A `user` field on a request overrides the execution account:
 
-Public does not mean that a route has content: the daemon serves nothing at `/`, which is normally where a gateway puts its landing page.
+- Unix: running commands or native-interpreter code under another UID requires `aiod` to run as root. The embedded Jupyter kernel ignores `user`.
+- Windows: an explicit `user` on a command request returns 400. With `AIO_DEFAULT_USER` set, execution requests return 503.
+- Files: reads and writes always use the `aiod` process's own privileges. `sudo` and `AIO_DEFAULT_USER` only set the owner of created or overwritten objects; see [File Operations](/daemon/basic/file#file-ownership).
 
-Everything else requires the key when one is set, including `/metrics` — a scrape surface exposes route names and traffic shape, so there is no exemption for ops endpoints.
+## Related documentation
 
-## Behind a gateway
-
-`/internal/auth` is the subrequest endpoint used by nginx `auth_request`. It reads the original request path from `X-Original-URI` and applies the same key check:
-
-- It answers `204` when the request is authorized, the target is public, or no key is configured.
-- It answers `401` otherwise.
-- It never returns a body.
-
-One `auth_request` can therefore gate everything the gateway fronts, including the VNC stream that never reaches aiod's middleware. When called directly, with no `X-Original-URI`, it checks the current request's own credentials.
-
-## CORS
-
-CORS is open by design. aiod does not enforce an origin policy; the gateway in front of it does. Never expose the CDP port (default `9222`) outside a trusted network — it has no authentication of its own.
-
-## Identity: execution vs. ownership
-
-`user` on a request means two different things, depending on the API. `AIO_DEFAULT_USER` sets the same default:
-
-> On commands, PTY, and code, `user` decides which account runs the process; on files, it only decides who owns new objects.
-
-On files, the daemon still reads and writes with its own privileges; `user` does not change the execution identity.
-
-This only applies on Linux. Windows answers `400` for an explicit `user`, and `503` when `AIO_DEFAULT_USER` would apply — see [Windows](/daemon/basic/windows).
-
-## Related
-
-- [Error Handling](/daemon/basic/error-handling) — what `401` looks like next to the other statuses
-- [Observability](/daemon/basic/observability) — the key is redacted out of the request log
-- [File (FS)](/daemon/basic/file#ownership-identity) — ownership identity on the file plane
+- [Error Handling](/daemon/basic/error-handling) — 401, 403, and other status codes
+- [Observability](/daemon/basic/observability) — credential redaction in request logs
+- [Windows Support](/daemon/basic/windows) — execution limits on Windows

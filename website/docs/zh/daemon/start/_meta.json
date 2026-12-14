@@ -9,7 +9,7 @@
   {
     "type": "file",
     "name": "dashboard",
-    "label": "Dashboard"
+    "label": "控制台"
   },
   "migration"
 ]

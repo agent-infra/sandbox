@@ -1,185 +1,126 @@
 # Error Handling
 
-Errors can appear in four layers: the HTTP status, the standard envelope, the JSON-RPC `error` object, and the `isError` flag on an MCP `tools/call` result.
+1. Check the HTTP status. Any route can reject a request before returning a result.
+2. For a REST JSON response, check `success`, then read the operation result, such as the exit code or file error type.
+3. For a successful download or screenshot, read the response bytes directly.
+4. For MCP, check the top-level JSON-RPC `error` first. When `tools/call` returns a `result`, inspect `result.isError` and `result.content`.
 
-Check them in that order, then read the API's own fields: `status` and `exit_code` for commands, `data.error_type` for files, and `outputs` for code cells. Streaming is the exception: a WebSocket can report an error after the handshake succeeds.
+## Error categories
 
-## Where a failure shows up
+| Operation | How to read the result |
+| :-- | :-- |
+| Command | On HTTP 200, check `data.status`. When it is `completed`, a nonzero `data.exit_code` means the command failed |
+| Code execution | An exception or timeout returns 200 with `success: false`. Check `data.status` and the error in `data.outputs` |
+| Browser | When CDP is unavailable, screenshots and page operations return 503. `/v1/browser/info` can still return 200 with empty metadata |
+| Desktop | Denied input returns 403 for a single action. A batch can return 200. Use `data.failed_index` to locate the failed action |
+| File download | A 200 or 206 response contains file bytes. On failure, check the status code, including 404, 409, and 416 |
 
-Different planes report failures differently, by design. An exit code of `1` means the command ran and failed; a missing file was never read successfully.
+When activating or closing a browser tab by index through the gateway, an out-of-range index can return 200 with `success: false`. Standalone `aiod` returns 404 for an unknown target tab.
 
-| Plane | A failed operation answers | Then read |
-| --- | --- | --- |
-| Files, v2 | A status naming the failure | `data.error_type`, `data.errno_name` |
-| Files, v1 | `200` with `success: false` | `data.error_type`, `data.errno_name` |
-| Watch | `404`, `400`, `429`, or `503` | `message` |
-| Commands, terminals | `200` with `success: true` | `data.status`, then `exit_code` |
-| Code, Node.js, Jupyter | `200` with `success: false` | `data.status`, `outputs[].ename` |
-| Browser | `503` without CDP, `404` for a selector that matches nothing | `message` |
-| Desktop | `503` without a worker, `403` when the OS refused the input | `data.reason` |
-| Download | Raw bytes on success, a status on failure | The status |
-| MCP tools | `200` with `isError: true` on the result | The `content` text |
+A synchronous command can return `running` when its `timeout` expires. For long commands, set `async_mode: true` and check the result later. A code execution timeout resets a native Python or Node.js interpreter session.
 
-- A non-zero exit code is not a transport error. Running `exit 3` at `POST /v2/commands` still answers `200`, `success: true`, `status: "completed"`, and `exit_code: 3`. If the wait expires while the command is still running, the answer is `status: "running"`, not a timeout error.
-- A failed code cell returns `200` and `success: false`; `data.status` is `"error"`, and the traceback is in `outputs`.
-- A missing session or command id answers `404` on every execution API. WebSocket is different: the handshake still completes with `101`, then the socket receives `{"type": "error", "data": "Session not found"}` and closes. A watcher's SSE stream returns `404` before opening.
+### Unknown IDs
 
-## Response envelope
+| Route | Result |
+| :-- | :-- |
+| `/v1/shell/view`, `/v1/file/watch/{id}/events` | 404. For file events this happens before the stream opens |
+| `DELETE /v1/shell/sessions/{id}` | 200 with `success: false` |
+| `/v1/shell/ws` | After the 101 handshake, sends a `terminal_session_not_found` error frame and closes |
 
-v1 and most v2 responses share one shape:
+## Response format
 
-```json
-{
-  "success": true,
-  "message": "Operation successful",
-  "data": {},
-  "hint": null
-}
-```
-
-`success: false` means aiod understood the request, but the operation failed. Read `message`, and read `hint` when it is not null. This is not a transport error.
+Most REST JSON responses include `success`, `message`, and `data`. On failure, read `message` and any guidance in `hint`. Single desktop actions also return top-level `status` and `screenshot` fields.
 
 ## Validation errors
 
-A request that fails schema validation answers `422`, whatever the plane:
+On 422, read `location`, `message`, and `type` in `errors[]`. For example, a missing `command` in the request body has location `["body", "command"]`.
 
-```json
-{
-  "success": false,
-  "message": "Request data validation failed",
-  "data": null,
-  "errors": [
-    {
-      "location": [
-        "body",
-        "command"
-      ],
-      "message": "missing field `command` at line 1 column 2",
-      "type": "value_error.missing"
-    }
-  ]
-}
-```
-
-A query field uses the same validation. `location` is `["query", "path"]` when the field is missing, and `["query"]` alone for a type error. The deserializer gives the reason (for example, `invalid digit found in string`) but not the field name.
-
-An absent request body reads as `{}`: a route whose fields are all optional accepts a call with no body, and one with a required field answers as above.
+A missing `path` query parameter has location `["query", "path"]`. A query type error has location `["query"]`. An empty body is validated as `{}`.
 
 ## File errors
 
-File-plane failures carry a structured `data` object, not a bare message:
+- Reading a missing file returns 200 with `success: false`. The response has `data.error_type` set to `not_found` and `data.errno_name` set to `ENOENT`.
+- `str_replace_editor` returns 400 when the text does not match. With no match, `replace` returns 200 with `success: true` and `data.replaced_count: 0`. A runtime failure returns 200 with `success: false`.
 
-```json
-{
-  "success": false,
-  "message": "Failed to read file: No such file or directory (os error 2)",
-  "data": {
-    "errno": 2,
-    "errno_name": "ENOENT",
-    "error_type": "not_found",
-    "exception_type": "FileNotFoundError",
-    "message": "Failed to read file: No such file or directory (os error 2)",
-    "operation": "read",
-    "path": "/workspace/missing.txt",
-    "retryable": false
-  },
-  "hint": null
-}
-```
+## HTTP status codes
 
-The `data` object is the same on `/v2/fs` and `/v1/file`; only the outer HTTP status differs.
+| Status | Common causes |
+| :-- | :-- |
+| 400 | Invalid operation arguments or a busy terminal |
+| 401 | `AIO_API_KEY` is configured and the request lacks a valid key |
+| 403 | Rejected `Origin` or desktop input denied by the OS |
+| 404 | Missing route, file, session, or watcher |
+| 409 | The file changed during a download with `change_policy=abort` |
+| 413 | Body too large. Limits are 2 MiB for standard JSON, 64 MiB for file writes, and 8 MiB for MCP, code execution, and PowerShell execution |
+| 416 | Invalid download range |
+| 422 | Invalid JSON, missing field, wrong type, or unsupported enum value |
+| 429 | More than 128 concurrent file watchers |
+| 501 | Missing Jupyter backend or an operation unsupported by the embedded kernel |
+| 503 | Unavailable interpreter, CDP, or desktop service, or a timeout waiting for file events |
 
-`retryable` distinguishes two kinds of failure. A transient one, such as a briefly held lock, may succeed on retry. A persistent one, such as a bad path, will fail again until its cause is fixed. The `error_type` to status mapping is in [File (FS)](/daemon/basic/file#error-handling).
+## MCP errors
 
-## HTTP status conventions
+JSON-RPC errors from `/mcp` include `-32700` (invalid JSON), `-32601` (unknown method), and `-32602` (unknown tool). A failed tool call can return HTTP 200 with `result.isError: true` and details in `result.content`.
 
-| Status | Meaning | Example |
-| --- | --- | --- |
-| `400` | A value the route rejects | An unknown `lang`, an anchor matching twice |
-| `401` | No or wrong API key | Any protected route while `AIO_API_KEY` is set |
-| `403` | The operation was refused | A file the daemon's account may not read |
-| `404` | No such route or object | A removed endpoint, an unknown session or command id |
-| `409` | The target already exists | A copy or move onto an existing path |
-| `413` | The body is too large | An MCP call over 8 MiB, a tar body over 4 GiB |
-| `422` | Failed validation | A missing or mistyped body or query field |
-| `429` | Capacity reached | A 21st native code session |
-| `501` | Not implemented on this daemon | A Linux-only route called on Windows |
-| `503` | The capability is not available right now | No bash on the host |
+## Client handling
 
-These codes can have different causes depending on the route:
-
-| Code | Common causes |
-| --- | --- |
-| `400` | Invalid parameter or operation: an unknown `lang`, a non-unique anchor, or changing `user` on an existing session |
-| `403` | Permission denied: the daemon account cannot access the path, or Windows secure desktop rejects simulated input; the latter sets `data.status` to `denied` |
-| `422` | Invalid request or text format: a missing or mistyped query field, an unsupported `language`, or reading a non-UTF-8 file as text |
-| `429` | Resource limit exceeded: a 6th kernel session, a 21st native code session, or a 129th file watcher |
-| `501` | Feature unavailable: `/v1/jupyter/*` without `ipykernel`, or `interrupt`/`restart` on the embedded kernel |
-| `503` | A required capability is unavailable or the wait timed out: no interpreter, a stopped computer-use worker, no display, or a timed-out `wait` |
-
-## MCP tool errors
-
-A `tools/call` that fails inside the tool still returns a normal JSON-RPC result, with `isError` set. This is not an HTTP error: the transport succeeded, but the tool did not.
-
-`isError` includes:
-
-- A missing or invalid argument, such as `sandbox_execute_bash` without `cmd`, which answers `cmd is required`.
-- Any file API failure; the structured error object arrives as the result text.
-- `browser_get_info` with nothing on the CDP port, or `browser_gui_screenshot` and `browser_gui_execute_action` without a running computer-use worker.
-- A call to a stopped `EXTRA_MCP_SERVERS` upstream. Its tools are also absent from `tools/list`.
-
-A name that does not exist is a protocol error instead: `/mcp` answers `200` with a JSON-RPC `error` object, `-32601` for an unknown method and `-32602` for an unknown tool. A body that is not JSON is `-32700`.
-
-## Client pattern
-
-The envelope and the plane's own outcome are separate checks. A client can handle `success: false`; the caller still reads the exit code and cell status:
+Set `BASE_URL` to your sandbox URL. If the Python SDK raises `ValidationError` while parsing a file error, read the JSON over HTTP and inspect `success` and `data.error_type`. The example below reads the file response with `httpx` and uses the SDK for command and code results.
 
 ```python
+import httpx
 from agent_sandbox import Sandbox
 
-client = Sandbox(base_url="http://127.0.0.1:18091")
+client = Sandbox(base_url=BASE_URL)
+response = httpx.post(
+    f"{BASE_URL}/v1/file/read", json={"file": "/tmp/demo/missing.txt"}
+)
+response.raise_for_status()
+file = response.json()
+if not file["success"]:
+    print(file["data"]["error_type"], file["data"]["retryable"])  # not_found False
 
-missing = client.file.read_file(file="/tmp/demo/missing.txt")
-print(missing.success, missing.data.error_type, missing.data.retryable)
-# False not_found False
-
-command = client.bash.exec(command="exit 3").data
-print(command.status, command.exit_code)
-# completed 3
+run = client.bash.exec(command="exit 3").data
+print(run.status, run.exit_code)  # completed 3
 
 cell = client.code.execute_code(language="python", code="1/0")
-print(cell.success, cell.data.status, cell.data.outputs[0]["ename"])
-# False error ZeroDivisionError
+if not cell.success:
+    print(cell.data.status, cell.data.outputs[0]["ename"])  # error ZeroDivisionError
 ```
 
-The same three reads in TypeScript:
+The TypeScript SDK uses `ok` to indicate whether the request succeeded. In the success branch, check `body.success` and the returned data.
 
 ```ts
 import { SandboxClient } from "@agent-infra/sandbox";
 
-const client = new SandboxClient({ environment: "http://127.0.0.1:18091" });
-
-const missing = await client.file.readFile({ file: "/tmp/demo/missing.txt" });
-const failure = missing.body?.data as any;
-console.log(missing.body?.success, failure.error_type, failure.retryable);
-// false not_found false
+const client = new SandboxClient({ environment: BASE_URL });
+const file = await client.file.readFile({ file: "/tmp/demo/missing.txt" });
+if (!file.ok) throw new Error("File request failed", { cause: file.error });
+const data = file.body.data;
+if (!file.body.success && data && "error_type" in data) {
+  console.log(data.error_type, data.retryable); // not_found false
+}
 
 const run = await client.bash.exec({ command: "exit 3" });
-const command = run.body?.data as any;
-console.log(command.status, command.exit_code);
-// completed 3
+if (!run.ok) throw new Error("Bash request failed", { cause: run.error });
+if (run.body.data) {
+  console.log(run.body.data.status, run.body.data.exit_code); // completed 3
+}
 
 const cell = await client.code.executeCode({ language: "python", code: "1/0" });
-const result = cell.body?.data as any;
-console.log(cell.body?.success, result.status, result.outputs[0].ename);
-// false error ZeroDivisionError
+if (!cell.ok) throw new Error("Code request failed", { cause: cell.error });
+if (!cell.body.success && cell.body.data) {
+  console.log(cell.body.data.status, cell.body.data.outputs?.[0]?.["ename"]);
+}
 ```
 
-Retry `retryable: true` and `503`; retry `429` after a pause. Retrying `400`, `404`, `409`, or `422` unchanged is usually pointless because nothing on the daemon side will change.
+### Retries
 
-## Related
+| When to retry | Action |
+| :-- | :-- |
+| `data.retryable: true` or transient 503 | Retry later. If a dependency is missing, fix the configuration first |
+| 429 | Back off between retries |
+| 400, 401, 403, 404, 409, 413, 416, 422 | Correct the request, permissions, or resource state before retrying |
 
-- [File (FS)](/daemon/basic/file) — the structured file error and its statuses
-- [Commands (Bash)](/daemon/basic/bash) — command lifecycle and exit codes
-- [Terminals (PTY)](/daemon/basic/shell) — session and stream failures
-- [Authentication](/daemon/basic/authentication) — what answers `401`
+## Related documentation
+
+[File Operations](/daemon/basic/file#error-handling) · [Command Execution](/daemon/basic/bash) · [Interactive Terminal](/daemon/basic/shell) · [Authentication](/daemon/basic/authentication)

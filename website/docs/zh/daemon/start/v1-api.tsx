@@ -9,9 +9,7 @@ import '../api.scss';
 
 import '@scalar/api-reference-react/style.css';
 
-// Same component as the English page — it is locale-aware via useI18n. Kept
-// self-contained rather than importing the sibling route page, which rspress
-// does not allow one custom page to import from another.
+// Both page URLs render the same specification from aiod print-openapi.
 export const APIPage = () => {
   const dark = useDark();
   const t = useI18n();
