@@ -1,14 +1,97 @@
-import { ApiV1, ApiV2, Tab, Tabs } from '@theme';
+import { Tab, Tabs } from '@theme';
 
 # Examples
 
-Each example starts with a concrete task against a live `aiod` daemon, exercises one sandbox capability, and checks the result. The code is runnable as written.
+Task-focused examples against a running `aiod` daemon. Choose one language and run each task's numbered steps in order to reuse variables; copy the HTTP helper below before running snippets that use `Aio`, and supply your own model for the agent loop.
 
-## Conventions
+## Directory
 
-`BASE_URL` and the API key follow [Quick Start](/daemon/start/quick-start). Every JSON response uses the envelope `{"success": bool, "message": str, "data": ..., "hint": null|str}`; validation failures answer `422` with a top-level `errors` list. See [Error Handling](/daemon/basic/error-handling).
+### Core
 
-Every example is written twice — a v2 form and a v1 form — and the API Preference switch in the sidebar picks which one you see. The v2 form calls the routes through the small `Aio` helper below; the v1 form uses the 1.x SDK (`agent_sandbox.Sandbox` in Python, `SandboxClient` from `@agent-infra/sandbox` in TypeScript), and falls back to the same helper on the `/v1` route for the few calls the SDK has no method for. Wherever the helper is used, the example starts with `sb = Aio(BASE_URL)`.
+- [File Operations](/daemon/examples/file-ops) — read, search, edit, watch, and transfer (requires `files`, plus `exec.bash` when generating watch events with Bash)
+- [Interactive Terminal](/daemon/examples/terminal) — persistent PTY over REST/WebSocket and reconnect replay (requires `exec.pty`)
+- [Code Execution](/daemon/examples/code-execution) — CSV plotting, stateless runs, and stateful sessions (requires `code_interpreter`, plus a working Jupyter kernel and `files` for plotting)
+- [Sandbox Integration for Agents](/daemon/examples/agent-call-sandbox) — file, shell, and Python workflow via SDK or REST (requires `files`, `exec`, `code_interpreter`)
+- [MCP Tool Calls](/daemon/examples/mcp) — built-in and aggregated tools on `POST /mcp` (requires `exec`, `files`, `code_interpreter`)
+
+### Browser and desktop
+
+- [CDP Connections](/daemon/examples/browser-cdp) — Playwright, Puppeteer, and file downloads (requires `browser`, plus `files` for retrieving downloads)
+- [Browser Automation](/daemon/examples/browser-use) — Playwright web interaction and screenshot verification (requires `browser`, `files`, `exec.bash`, and `python3`)
+- [Desktop Automation](/daemon/examples/computer-use) — `/v2/computer/*` accessibility actions, screenshots, and agent loop (requires `computer.actions`, `computer.screenshot`, `computer.accessibility`, `files`, `exec.bash`, `python3`, and a running Chromium window; plus `browser` when using a gateway configured to launch Chromium on the first CDP connection)
+
+## Setup
+
+Ports and auth follow [Quick Start](/daemon/start/quick-start): standalone `aiod start` uses port 18091, prebuilt images use port 8080; when `AIO_API_KEY` is set, send `x-api-key` or `Authorization: Bearer <key>`.
+
+Check daemon health and the capabilities required by the example (see [Error Handling](/daemon/basic/error-handling) for route-specific status codes):
+
+```bash
+export BASE_URL="${BASE_URL:-http://127.0.0.1:18091}"
+curl -fsS "$BASE_URL/health"
+# When AIO_API_KEY is set, add -H "x-api-key: <key>" to /v1/capabilities.
+curl -fsS "$BASE_URL/v1/capabilities" | python3 -m json.tool
+```
+
+Client packages: install `pip install agent-sandbox` (Python) or `npm install @agent-infra/sandbox` (TypeScript). Install `playwright`, `playwright-core`, or `puppeteer-core` for browser examples, and `websockets` or `ws` for terminal WebSocket examples. Pass the `x-api-key` header when authentication is enabled. To change how long the client waits, set `timeout` in Python or `timeoutInSeconds` in TypeScript.
+
+<Tabs groupId="sdk-lang">
+<Tab label="Python">
+
+```python
+from agent_sandbox import Sandbox
+
+BASE_URL = "http://127.0.0.1:18091"  # Use :8080 for prebuilt images.
+client = Sandbox(base_url=BASE_URL)
+# Pass headers={"x-api-key": "<key>"} when authentication is enabled; set timeout to adjust client wait time.
+
+res = client.bash.exec(command="uname -a")
+print((res.data.stdout or "").strip())
+```
+
+</Tab>
+<Tab label="TypeScript">
+
+```ts
+import { SandboxClient } from "@agent-infra/sandbox";
+
+const BASE_URL = "http://127.0.0.1:18091"; // Use :8080 for prebuilt images.
+const client = new SandboxClient({ environment: BASE_URL });
+// Pass headers: { "x-api-key": "<key>" } when authentication is enabled; set timeoutInSeconds to adjust client wait time.
+
+const res = await client.bash.exec({ command: "uname -a" });
+if (!res.ok) throw new Error("exec failed");
+console.log(res.body.data?.stdout?.trim());
+```
+
+</Tab>
+<Tab label="curl">
+
+```bash
+export BASE_URL="${BASE_URL:-http://127.0.0.1:18091}" # Use :8080 for prebuilt images.
+
+aio_post() {
+  local route="$1" payload="$2"
+  local auth=()
+  [ -n "${AIO_API_KEY:-}" ] && auth=(-H "Authorization: Bearer $AIO_API_KEY")
+  curl -fsS -X POST "$BASE_URL$route" \
+    -H "Content-Type: application/json" "${auth[@]}" \
+    -d "$payload"
+}
+```
+
+</Tab>
+</Tabs>
+
+Response rules (see [Error Handling](/daemon/basic/error-handling) for status codes):
+
+- Check HTTP status first: for JSON REST routes, next check `success` and the operation result; for downloads and screenshots, read bytes on success; for MCP, handle top-level `error` first, and on a `tools/call` `result` inspect `result.isError` and `result.content`.
+- Python SDK reads payloads from `.data`; `file.download_file` and `browser.screenshot` return a `bytes` iterator (`b"".join(...)`); `sandbox.get_context()` returns top-level fields.
+- TypeScript SDK uses snake_case request fields and returns `{ ok, body | error }`; check `res.ok` before reading `res.body.data`, and read binary via `await res.body.arrayBuffer()`.
+
+### HTTP helper
+
+For REST responses with `success` and `data` (such as file `stat`, `mkdir`, `delete`, `/v1/powershell/*`, and batch desktop actions `/v2/computer/actions/batch`), use this `Aio` helper (`sb = Aio(BASE_URL)`): it checks the HTTP status and `success`, then returns `data`:
 
 <Tabs groupId="sdk-lang">
 <Tab label="Python">
@@ -18,25 +101,28 @@ import httpx
 
 
 class Aio:
-    """Envelope-aware client for the v2 routes; raises on success=false."""
+    """Direct HTTP client for REST JSON routes returning success/data."""
 
-    def __init__(self, base_url, api_key=None, timeout=120):
+    def __init__(self, base_url: str, api_key: str | None = None, timeout: float = 120):
         headers = {"x-api-key": api_key} if api_key else {}
         self.http = httpx.Client(base_url=base_url, headers=headers, timeout=timeout)
 
-    def call(self, method, route, **kw):
-        body = self.http.request(method, route, **kw).json()
-        if not body.get("success"):
-            raise RuntimeError(f"{method} {route}: {body.get('message')}")
+    def call(self, method: str, route: str, **kw):
+        resp = self.http.request(method, route, **kw)
+        body = resp.json()
+        if not resp.is_success or not body.get("success"):
+            raise RuntimeError(
+                f"{method} {route} ({resp.status_code}): {body.get('message')}"
+            )
         return body["data"]
 
-    def get(self, route, **params):
+    def get(self, route: str, **params):
         return self.call("GET", route, params=params)
 
-    def post(self, route, **body):
+    def post(self, route: str, **body):
         return self.call("POST", route, json=body)
 
-    def delete(self, route, **params):
+    def delete(self, route: str, **params):
         return self.call("DELETE", route, params=params)
 ```
 
@@ -47,7 +133,7 @@ class Aio:
 export class Aio {
   constructor(private base: string, private key?: string) {}
 
-  async call<T = any>(method: string, path: string, body?: unknown): Promise<T> {
+  async call<T = unknown>(method: string, path: string, body?: unknown): Promise<T> {
     const r = await fetch(this.base + path, {
       method,
       headers: {
@@ -56,91 +142,20 @@ export class Aio {
       },
       body: body === undefined ? undefined : JSON.stringify(body),
     });
-    const env = await r.json();
-    if (!env.success) throw new Error(`${method} ${path}: ${env.message}`);
-    return env.data as T;
+    const env = (await r.json()) as { success?: boolean; message?: string; data: T };
+    if (!r.ok || !env.success) {
+      throw new Error(`${method} ${path} (${r.status}): ${env.message}`);
+    }
+    return env.data;
   }
 
-  get<T = any>(path: string) { return this.call<T>("GET", path); }
-  post<T = any>(path: string, body?: unknown) { return this.call<T>("POST", path, body); }
-  delete<T = any>(path: string) { return this.call<T>("DELETE", path); }
+  get<T = unknown>(path: string) { return this.call<T>("GET", path); }
+  post<T = unknown>(path: string, body?: unknown) { return this.call<T>("POST", path, body); }
+  delete<T = unknown>(path: string) { return this.call<T>("DELETE", path); }
 }
 ```
 
 </Tab>
 </Tabs>
 
-`sb.post("/v2/commands", command="wc -l /tmp/x")` posts a JSON body; `sb.get`/`sb.delete` take query params the same way — the first positional argument is `route`, so `sb.post("/v2/fs/read", path="/tmp/x")` works directly. Binary routes (download, screenshot) read `sb.http.get(...)` / `fetch` directly, bypassing the envelope check.
-
-## First call
-
-Confirm the daemon is up and read its capabilities:
-
-```bash
-curl "$BASE_URL/health"
-```
-
-<ApiV2>
-
-```bash
-curl "$BASE_URL/v2/sandbox" | python3 -m json.tool
-```
-
-</ApiV2>
-
-<ApiV1>
-
-```bash
-curl "$BASE_URL/v1/capabilities" | python3 -m json.tool
-```
-
-</ApiV1>
-
-A missing capability turns its own routes into `503`; the daemon still starts.
-
-## All examples
-
-| Example | Shows | Needs |
-| --- | --- | --- |
-| [Agent Calls the Sandbox](/daemon/examples/agent-call-sandbox) | Write a file, run a command, execute Python, read the result | `files`, `exec`, `code_interpreter` |
-| [MCP](/daemon/examples/mcp) | The same task through one JSON-RPC endpoint, and how tool errors look | `exec`, `files`, `code_interpreter` |
-| [Browser (CDP)](/daemon/examples/browser-cdp) | Playwright and Puppeteer against the sandbox's Chromium | `browser` |
-| [Browser Use](/daemon/examples/browser-use) | Build a page in the sandbox, then fill it, click it, and check the result | `browser`, `files`, `exec` |
-| [Interactive Terminal](/daemon/examples/terminal) | A live PTY over WebSocket from a minimal client | `exec` with `pty` |
-| [Code Execution](/daemon/examples/code-execution) | A data-analysis session: CSV in, pandas, chart back as PNG | `code_interpreter` |
-| [File Operations](/daemon/examples/file-ops) | Scaffold a project, search and edit it, watch it, and the error contract | `files` |
-| [Computer Use](/daemon/examples/computer-use) | Navigate Chromium and follow a link through the accessibility tree | `computer` |
-
-## One task, three ways
-
-The four-step task on [Agent Calls the Sandbox](/daemon/examples/agent-call-sandbox) exists in three forms: the v2 routes, the 1.x SDK, and one JSON-RPC endpoint on [MCP](/daemon/examples/mcp). The steps, the file names and the result `27` are the same in all three; only the transport changes, so an agent can use whichever protocol its framework already speaks.
-
-## SDK
-
-Both SDKs target the v1 routes (Python `agent-sandbox`, TypeScript `@agent-infra/sandbox`):
-
-<Tabs groupId="sdk-lang">
-<Tab label="Python">
-
-```python
-from agent_sandbox import Sandbox
-
-client = Sandbox(base_url="http://127.0.0.1:18091")
-# headers={"x-api-key": "<key>"} when AIO_API_KEY is set
-client.bash.exec(command="uname -a")
-```
-
-</Tab>
-<Tab label="TypeScript">
-
-```ts
-import { SandboxClient } from "@agent-infra/sandbox";
-
-const client = new SandboxClient({ environment: "http://127.0.0.1:18091" });
-await client.bash.exec({ command: "uname -a" });
-```
-
-</Tab>
-</Tabs>
-
-Which calls work, which need a raw HTTP call, and which routes are gone: [1.x SDK compatibility](/daemon/start/migration#1x-sdk-compatibility). `/v2` is called through the HTTP API; see the [API Reference](/daemon/api).
+For top-level responses such as single desktop actions (`/v2/computer/actions`) and binary endpoints (such as `/v2/computer/screenshot`), use `sb.http` or `fetch` directly. See [1.x SDK compatibility](/daemon/start/migration#1x-sdk-compatibility) and the [API Reference](/daemon/api).

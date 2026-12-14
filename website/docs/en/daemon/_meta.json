@@ -7,12 +7,12 @@
   "architecture",
   {
     "type": "dir",
-    "label": "Capabilities",
+    "label": "Features",
     "name": "basic"
   },
   {
     "type": "dir",
-    "label": "Deploy",
+    "label": "Deployment",
     "name": "ops"
   },
   {

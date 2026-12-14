@@ -1,7 +1,7 @@
 [
   {
     "type": "section-header",
-    "label": "核心 API"
+    "label": "基础能力"
   },
   "sandbox",
   {
@@ -22,35 +22,12 @@
   "error-handling",
   {
     "type": "section-header",
-    "label": "浏览器"
-  },
-  {
-    "type": "file",
-    "name": "browser",
-    "label": "浏览器 API"
-  },
-  {
-    "type": "file",
-    "name": "cdp",
-    "label": "CDP 接入"
-  },
-  {
-    "type": "section-header",
-    "label": "桌面 GUI"
-  },
-  {
-    "type": "file",
-    "name": "display",
-    "label": "Computer Use"
-  },
-  {
-    "type": "section-header",
-    "label": "代码"
+    "label": "代码执行"
   },
   {
     "type": "file",
     "name": "code",
-    "label": "Code Interpreter"
+    "label": "代码解释器"
   },
   {
     "type": "file",
@@ -64,7 +41,26 @@
   },
   {
     "type": "section-header",
-    "label": "接入与运维"
+    "label": "浏览器与桌面"
+  },
+  {
+    "type": "file",
+    "name": "browser",
+    "label": "浏览器 API"
+  },
+  {
+    "type": "file",
+    "name": "cdp",
+    "label": "CDP 接入"
+  },
+  {
+    "type": "file",
+    "name": "display",
+    "label": "桌面自动化"
+  },
+  {
+    "type": "section-header",
+    "label": "接入与管理"
   },
   "authentication",
   "observability",

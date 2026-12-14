@@ -1,174 +1,93 @@
 # Jupyter
 
-`/v1/jupyter` 在真正的 IPython kernel 里执行 Python。它覆盖原生 Python REPL 做不到的场景，代价是进程开销更大：
+![Jupyter 代码执行流程](/architecture/aiod-jupyter-kernel.svg)
 
-- 富输出（`display_data` mime bundle，比如 matplotlib 的 PNG）
-- IPython magic 命令
-- 在已装的多个 Python 版本之间选择
-
-`aiod` 自己实现这一层：启动 `ipykernel`，直接用 Jupyter kernel 协议与它通信。不涉及 Jupyter server，也不需要额外起任何东西。
-
-![](/architecture/aiod-jupyter-kernel.svg)
+使用 `/v1/jupyter/execute` 运行 Python 代码单元，读取文本、图表或异常信息。
 
 ## 运行要求
 
-`aiod` 选用的 Python 解释器必须能 `import ipykernel`。如果没有安装，请先执行 `pip install ipykernel`，再启动 daemon。
+- Unix 主机可使用内嵌内核。启动 `aiod` 前，在目标 Python 环境运行 `pip install ipykernel`。
+- Windows 需要外部 Jupyter 服务。任何平台上，可达的 `AIO_JUPYTER_ENDPOINT` 都优先于内嵌内核。
+- 没有可用后端时，执行接口返回 501。仍可通过会话接口列出和删除 [代码解释器](/zh/daemon/basic/code) 创建的原生 Python 会话。
 
-daemon 只在启动时探测一次。安装完成后，重启 daemon，再检查 `GET /v1/capabilities`：`code_interpreter.jupyter_backend` 应为 `"kernel"`，`python_kernels` 会列出可用的 kernel。
-
-未安装时，`/v1/jupyter/*` 路由不可用，并会说明修复方式；`/v1/code/info` 也不会声明 `jupyter` 这一 kind。
-
-如果设置了 `AIO_JUPYTER_ENDPOINT` 且可以连接，外部 Jupyter server 会优先于内嵌 kernel，daemon 会将 `/v1/jupyter` 原样代理到该服务。
-
-## 执行代码单元
-
-提交这一格的源码，响应中包含 notebook 输出：
+## 执行代码
 
 ```bash
-curl -X POST "$BASE_URL/v1/jupyter/execute" \
+curl "$BASE_URL/v1/jupyter/execute" \
   -H "Content-Type: application/json" \
-  -d '{"code": "from IPython.display import HTML\nHTML(\"<b>hi</b>\")"}'
+  -d '{"code": "print(6 * 7)"}'
 ```
 
-请求体示例：
+> [!IMPORTANT]
+> 传入非空 `session_id` 时默认保留变量，后续请求可复用同一会话。要改为一次性执行，显式传 `stateful: false`。
 
-```json
-{
-  "code": "from IPython.display import HTML\nHTML(\"<b>hi</b>\")"
-}
-```
+| 请求字段 | 用法 |
+| :-- | :-- |
+| `code` | 必填，待执行的 Python 代码 |
+| `stateful` | 没有 `session_id` 时默认一次性执行。传 `true` 可让服务生成会话 ID |
+| `kernel_name` | 默认取首个可用内核。名称无效返回 422 |
+| `cwd` | 内嵌内核在创建时设置工作目录。目录不存在时返回 200、`success: false` 和 `DirectoryError` 输出 |
+| `timeout` | 执行时限为 1–900 秒，默认 30 秒 |
 
-`data` 是：
+## 内核信息
 
-- `code` —— 实际运行的代码
-- `status` —— `ok`、`error` 或 `timeout`
-- `execution_count` —— kernel 的 cell 计数器
-- `outputs` —— notebook 输出对象（`stream`、`execute_result`、`display_data`、`error`）
-- `session_id` —— 运行它的会话；一次性执行时是 `null`
-- `kernel_name` —— 运行它的 kernel
-- `msg_id` —— 该请求的 Jupyter 消息 id
-
-每个输出对象上所有键都在，用不到的是 `null`，所以客户端可以直接读 `outputs[i].text` 或 `outputs[i].data`，不必先按类型分支。
-
-请求体字段：
-
-| 字段 | 取值 | 含义 |
-| --- | --- | --- |
-| `code` | required | cell 源码；空 cell 也会执行并返回 `ok` |
-| `session_id` | optional | 复用时在同一命名空间里继续 |
-| `stateful` | `true` | 为 true 时返回会话 id |
-| `kernel_name` | `available_kernels` 之一，默认取第一个 | 用哪个已装的 kernel 运行 |
-| `timeout` | 1–900 秒（默认 30） | 超时的 cell 会被中断 |
-| `cwd` | optional | 在 kernel 启动时固定；传新值会启动新 kernel |
-
-daemon 不支持的 `kernel_name` 返回 `422`，例如：`unknown kernel 'ir'; available: python3, python3.14`。
-
-`cwd` 不是目录不算请求错误。该 cell 返回 `200`，`success` 为 `false`，并带一条写明路径的 `DirectoryError` 输出。
-
-## 查看 kernel 信息
-
-```bash
-curl "$BASE_URL/v1/jupyter/info"
-```
-
-`available_kernels` 是探测出来的，不是声明的：里面的每个名字都可以作为 `kernel_name` 传进来。返回里还有 `description` 和 `kernel_detection` 两行，给直接看原始 JSON 的人。
+`GET /v1/jupyter/info` 的 `available_kernels` 列出可用于 `kernel_name` 的名称。内嵌内核就绪时，`GET /v1/capabilities` 返回 `code_interpreter.jupyter_backend: "kernel"`。
 
 ## 输出格式
 
-一个输出对象是四种形态之一：
+`data.status` 为 `ok`、`error` 或 `timeout`。遍历 `data.outputs`，按 `output_type` 读取对应字段。
 
-| `output_type` | 携带 | 由什么产生 |
-| --- | --- | --- |
-| `stream` | `name`（`stdout` 或 `stderr`）和 `text` | `print`，以及 `%time` 这类 magic |
-| `execute_result` | `data` mime bundle 和 `execution_count` | cell 的最后一个表达式 |
-| `display_data` | `data` mime bundle，含 `image/png` | `display()`，以及 `%matplotlib inline` 的图 |
-| `error` | `ename`、`evalue`、`traceback` | 抛出的异常；`status` 变成 `error` |
+| `output_type` | 读取字段 | 来源 |
+| :-- | :-- | :-- |
+| `stream` | `name`、`text` | `stdout` 和 `stderr`，例如 `print()` 的输出 |
+| `execute_result` | `data`、`execution_count` | 单元最后一个表达式的值 |
+| `display_data` | 按 MIME 类型读取 `data` | `display()` 或内联图表。`image/png` 是 Base64 编码的图片 |
+| `error` | `ename`、`evalue`、`traceback` | 执行时抛出的异常 |
 
-matplotlib 要返回 PNG，需要使用 `%matplotlib inline`。只使用 `Agg` 后端时，图会写入文件，该 cell 不返回 `display_data`。
+将 `BASE_URL` 设为沙箱地址。第一个单元保存标题，第二个单元复用标题并返回 HTML。
 
 ```python
+from uuid import uuid4
+from agent_sandbox import Sandbox
+
 client = Sandbox(base_url=BASE_URL)
-
-# 1. Open a session and load the data in it.
-client.jupyter.execute_code(
-    session_id="report",
-    code="import pandas as pd\ndf = pd.DataFrame({'v': [120, 135, 150]})",
-)
-
-# 2. A chart comes back as a PNG in display_data.
-run = client.jupyter.execute_code(
-    session_id="report",
-    code="%matplotlib inline\ndf.plot()",
-    timeout=120,
-).data
-for out in run.outputs:
-    print(out.output_type, sorted((out.data or {}).keys()))
-
-# 3. End the session; its kernel goes with it.
-client.jupyter.delete_session("report")
+sid = uuid4().hex
+try:
+    client.jupyter.execute_code(session_id=sid, code='title = "Report"')
+    result = client.jupyter.execute_code(
+        session_id=sid,
+        code="from IPython.display import HTML, display\ndisplay(HTML(f'<b>{title}</b>'))",
+    ).data
+    for out in result.outputs:
+        if out.output_type == "display_data" and out.data:
+            print(out.data.get("text/html"))
+finally:
+    client.jupyter.delete_session(sid)
 ```
 
-`image/png` 是 base64，这张图大约 27 KB。cell 写入的文件也是普通文件：通过 [文件 API](/zh/daemon/basic/file) 读取。
+## 会话管理
 
-## 一次性执行与会话
+内嵌内核按 `kernel_name` 和 `session_id` 复用。下表路径均相对于 `/v1/jupyter`。
 
-不传 `session_id` 和 `stateful: true` 时，请求只执行一次。daemon 会从预热池取一个 kernel；没有可用 kernel 时，再为这次请求启动一个。执行结束后，kernel 也会关闭。
+| 路由 | 用途 |
+| :-- | :-- |
+| `POST /sessions/create` | 提前创建会话，可指定 `kernel_name`、`cwd` 和 `session_id` |
+| `GET /sessions` | 列出内嵌内核和原生 Python 会话 |
+| `GET /sessions/{session_id}` | 查看会话。未知 ID 返回 404 |
+| `DELETE /sessions/{session_id}` | 删除匹配的内嵌和原生会话。未知 ID 返回 200 和 `success: false` |
+| `DELETE /sessions` | 结束全部会话，返回 `cleaned_sessions` |
+| `POST /sessions/{session_id}/interrupt`、`POST /sessions/{session_id}/restart` | 仅外部后端支持。内嵌内核返回 501，需重启时可删除后重建 |
 
-因此，一次性执行中定义的变量不会保留到下一次请求。再次使用时会得到 `NameError`。
+### 原生后端隔离
 
-传 `stateful: true` 后，响应会返回一个会话 id；也可以自行指定 `session_id`。后续请求带上同一个 id，就会在同一个命名空间中继续执行。
+两个执行接口都使用内嵌内核时，`/v1/code/execute` 的有状态调用和 `/v1/jupyter/execute` 可共享变量。预构建镜像默认使用 `AIO_CODE_BACKEND=native`，此时两个接口分别保存变量。
 
-一个会话在整个生命周期内独占一个 kernel，`execution_count` 会在多次调用之间连续累加。
+## 超时与限制
 
-| 路由 | 作用 | 说明 |
-| --- | --- | --- |
-| `POST /v1/jupyter/sessions/create` | 提前开一个会话 | 接受 `kernel_name`、`cwd`、`session_id` |
-| `GET /v1/jupyter/sessions` | 列出全部 | 每条带 `kernel_name`、`cwd`、`state` |
-| `GET /v1/jupyter/sessions/{id}` | 读取一个 | 未知 id 返回 `404` |
-| `DELETE /v1/jupyter/sessions/{id}` | 结束一个 | 未知 id 返回 `200`，`success` 为 `false` |
-| `DELETE /v1/jupyter/sessions` | 结束全部 | 返回 `cleaned_sessions` |
+- 内嵌内核超时后，`aiod` 中断当前单元并等待 2 秒。单元及时停止则保留变量，否则终止内核并回收会话。
+- 单元输出上限为 2,000,000 字符。超长的流式输出会截断，单条超限的结果或图片会替换为截断提示。
+- 每个活动内核都会占用内存。内嵌内核默认最多保留 20 个会话（`AIO_KERNEL_MAX_SESSIONS`），空闲 300 秒后回收（`AIO_KERNEL_SESSION_TIMEOUT_SECS`），可按可用内存调整这两项限制；达到上限时先回收最久未用的空闲会话，全部忙碌时回收最久未用的会话。
 
-会话没有 interrupt 和 restart：超过 `timeout` 的 cell 会被自动中断，结束会话用 `DELETE`。这两个路径返回 `501` 并说明这一点。
+## 相关文档
 
-会话由 kernel 和 id 共同标识。因此，默认 kernel 上的 `s1` 与另一个 kernel 上的 `s1` 属于两个不同的命名空间。
-
-后者会以组合键 `python3.14:s1` 列出。如果该 kernel 同时支撑 [Code](/zh/daemon/basic/code) 路由，在那里传相同的 id 也会访问该会话的命名空间。
-
-kernel 的工作目录在启动时固定。请求的 `cwd` 与池里所有 kernel 都不同时，会启动一个新 kernel；池里的 kernel 不会被移动。
-
-## 超时与输出上限
-
-一个 cell 超过 `timeout` 后，daemon 会先通过 control 通道发送 `interrupt_request`，再等待 2 秒。
-
-如果 kernel 及时停止，会话仍然保留，cell 的 `status` 为 `"timeout"`。输出中会先出现 `KeyboardInterrupt`，再出现 `execution timed out after 2000ms and was interrupted`。
-
-忽略中断的 kernel 会被终止，会话随之丢弃。
-
-每个 cell 最多返回 2,000,000 个字符。流式文本超过上限时，保留开头部分，并追加一条 `stderr`：`[output truncated at 2000000 characters]`。
-
-同一个 cell 后续产生的输出仍会返回，额外保留 64 KiB。单条结果或图片超过上限时无法截断，会直接丢弃，并只保留这条提示。
-
-| | 默认 | 环境变量 |
-|---|---|---|
-| 并发会话数 | 5 | `AIO_KERNEL_MAX_SESSIONS` |
-| 空闲超时 | 300 s | `AIO_KERNEL_SESSION_TIMEOUT_SECS` |
-| 预热 kernel 数 | 0 | `AIO_KERNEL_PREWARM` |
-
-第 6 个会话请求返回 `429`，消息为 `Maximum number of kernel sessions (5) reached`。已有会话不会被清除。
-
-一个 kernel 占用约 60 MB 内存。这两个上限比原生 REPL 的 20 个会话 / 1800 秒更紧。
-
-开启预热后，启动后的第一个 cell 约 90 ms，而不是 1.4 秒。池在启动时填满，每次用掉后在后台补充。
-
-## 内存占用
-
-相同限制下（0.5 CPU、0.5 GiB）对比 `aiod` 和 1.x 镜像：`aiod` 运行 nginx 和一个预热 kernel，1.x 镜像开启 Jupyter、关闭浏览器和 VNC。
-
-![](/architecture/aiod-jupyter-footprint.svg)
-
-kernel 本身占用相近，差异来自外围服务：空闲时 `aiod` 占 69.8 MB，1.x 镜像占 248.4 MB。
-
-## 相关页面
-
-- [Code](/zh/daemon/basic/code) —— 统一的代码执行路由，以及 Python 后端的选择方式
-- [Node.js](/zh/daemon/basic/nodejs) —— JavaScript REPL
+[代码解释器](/zh/daemon/basic/code) · [Node.js](/zh/daemon/basic/nodejs)

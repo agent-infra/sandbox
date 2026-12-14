@@ -2,16 +2,20 @@ export * from '@rspress/core/theme-original';
 export { default as HomeLayout } from './components/HomeLayout';
 import { useEffect } from 'react';
 import { useI18n } from '@rspress/core/runtime';
-import { Layout as DefaultLayout } from '@rspress/core/theme-original';
-import { ApiPreferenceProvider, ApiPreferenceSwitch } from './components/ApiPreference';
-
-export { ApiV1, ApiV2, ApiInlineV1, ApiInlineV2, UseV2, useApiPreference } from './components/ApiPreference';
-import { getCustomMDXComponent as basicGetCustomMDXComponent } from '@rspress/core/theme-original';
+import {
+  Layout as DefaultLayout,
+  getCustomMDXComponent as basicGetCustomMDXComponent,
+} from '@rspress/core/theme-original';
 import {
   LlmsContainer,
   LlmsCopyButton,
   LlmsViewOptions,
 } from '@rspress/plugin-llms/runtime';
+import './arch-diagram.css';
+import './custom.css';
+
+// Architecture figures come in pairs, <name>.svg and <name>.dark.svg (diagrams/render.py).
+const ARCH_FIGURE = /\/architecture\/[^/]+\.svg$/;
 
 export function HomeFooter() {
   const t = useI18n();
@@ -31,7 +35,7 @@ export function HomeFooter() {
 }
 
 export function getCustomMDXComponent() {
-  const { h1: H1, ...mdxComponents } = basicGetCustomMDXComponent();
+  const { h1: H1, img: Img, ...mdxComponents } = basicGetCustomMDXComponent();
   const MyH1 = ({ ...props }) => {
     return (
       <>
@@ -43,9 +47,25 @@ export function getCustomMDXComponent() {
       </>
     );
   };
+  // Render both variants of an architecture figure; arch-diagram.css shows the one matching html.dark.
+  // A fragment, not a wrapper element, because markdown images sit inside <p>.
+  const ThemedImg = (props: React.ComponentProps<'img'>) => {
+    const { src, className } = props;
+    if (typeof src !== 'string' || !ARCH_FIGURE.test(src) || src.endsWith('.dark.svg')) {
+      return <Img {...props} />;
+    }
+    const withClass = (name: string) => (className ? `${className} ${name}` : name);
+    return (
+      <>
+        <Img {...props} className={withClass('aio-arch-light')} />
+        <Img {...props} src={src.replace(/\.svg$/, '.dark.svg')} className={withClass('aio-arch-dark')} />
+      </>
+    );
+  };
   return {
     ...mdxComponents,
     h1: MyH1,
+    img: ThemedImg,
   };
 }
 
@@ -66,9 +86,5 @@ export function Layout(props: React.ComponentProps<typeof DefaultLayout>) {
     document.addEventListener('click', onClick, true);
     return () => document.removeEventListener('click', onClick, true);
   }, []);
-  return (
-    <ApiPreferenceProvider>
-      <DefaultLayout {...props} beforeSidebar={<ApiPreferenceSwitch />} />
-    </ApiPreferenceProvider>
-  );
+  return <DefaultLayout {...props} />;
 }

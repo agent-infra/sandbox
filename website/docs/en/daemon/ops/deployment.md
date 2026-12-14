@@ -1,40 +1,56 @@
-# Deployment & Operations
+# Deployment Guide
 
-`aiod` runs in the foreground by default and can be handed to a process supervisor to run unattended. As a single binary, it exposes `/health` and `/v1/capabilities` as health checks.
+This guide covers installing, checking, supervising and configuring standalone `aiod` (default port 18091).
 
-This page follows the deployment flow: install the binary, run it as a service, require an API key, wire up the health checks, then logs, environment variables, and troubleshooting.
+## Installation
 
-## Place the binary
+### Linux
 
-The install script downloads the build for the machine, verifies it against the release's `SHA256SUMS`, and installs it. Pin the version a deployment is built on and put the binary where the supervisor expects it:
+The installer downloads with `curl` or `wget`, verifies `SHA256SUMS` with `sha256sum` or `shasum`, and uses `install` to copy the binary:
 
 ```bash
-curl -fsSL https://aio-static.tos-cn-beijing.volces.com/install.sh \
-  | AIOD_VERSION=0.9.2 AIOD_INSTALL_DIR=/usr/local/bin sh
+curl -fsSL https://aio-static.tos-cn-beijing.volces.com/install.sh | sh
+# or with wget:
+# wget -qO- https://aio-static.tos-cn-beijing.volces.com/install.sh | sh
 
 aiod version
-# aio-daemon 0.9.2+<commit>
 ```
 
-Add `AIOD_WITH_COMPUTER_USE=1` on a host that runs the desktop worker. Every release directory (`/v<version>/<platform>/`) also carries the raw binaries and `SHA256SUMS` for an image build that fetches them itself.
+The installer detects architecture automatically. It installs to `~/.local/bin` for regular users and `/usr/local/bin` for root; follow its `PATH` instructions. Optional variables:
 
-Pick the platform directory that matches the target platform: `linux-x86_64`, `linux-arm64`, `linux-riscv64`, or `windows-x86_64` (`aiod.exe`). `latest/<platform>/aiod` always points at the newest stable release.
+- `AIOD_VERSION=<version>`: pin a release (see [Releases](/daemon/start/releases))
+- `AIOD_INSTALL_DIR=/usr/local/bin`: custom install directory
+- `AIOD_WITH_COMPUTER_USE=1`: also install `computer-use`
 
-Pin `v<version>/<platform>/aiod` for a specific one. Release notes and per-file checksums are at [Daemon Releases](/daemon/start/releases).
+### Windows
 
-Check the host before registering a service:
+Download `aiod.exe` from [Releases](/daemon/start/releases). For desktop use, also download `computer-use.exe`. Copy the SHA-256 value shown for each file on the release page and compare it with `Get-FileHash -Algorithm SHA256` before running. Command execution requires PowerShell 7 (`pwsh.exe`), and `computer-use.exe` runs inside an interactive desktop session.
+
+## Environment checks
 
 ```bash
-aiod doctor
+aiod doctor --json
+aiod doctor --require runtime.dir,exec.bash --json
 ```
 
-It does not start the daemon. It probes `bash`, `rg`, `tmux`, the browser process, and the CDP port, and prints one line per check. `--json` gives the machine-readable form.
+On Windows, run `.\aiod.exe doctor --require exec.pwsh7 --json`. Offline mode has zero side effects (no disk writes, network calls, or subprocesses).
 
-## Run as a service
+| Exit code | Meaning |
+| --- | --- |
+| 0 | All checks passed |
+| 1 | One or more checks failed |
+| 2 | Invalid arguments or configuration |
 
-`aiod start` stays in the foreground and has no daemonize flag: restarts, logging and the environment belong to the process manager. Use whatever already manages the host. The examples below all use port `8091`.
+## Service setup
+
+`aiod start` runs in the foreground; run it under a system supervisor. The Linux examples below assume `/usr/local/bin/aiod`; replace it with your actual installation path.
+
+> [!WARNING]
+> `aiod` listens on `0.0.0.0` by default. When `AIO_API_KEY` is unset, pass `--host 127.0.0.1` explicitly or place `aiod` behind an authenticating gateway.
 
 ### systemd
+
+Save the following unit as `/etc/systemd/system/aiod.service`. To enable authentication, create a separate `/etc/aiod.env` containing `AIO_API_KEY=<key>` and restrict read access to that file:
 
 ```ini
 [Unit]
@@ -42,23 +58,26 @@ Description=aiod sandbox daemon
 After=network.target
 
 [Service]
-ExecStart=/usr/local/bin/aiod start
-Environment=AIO_API_KEY=my-secret-key
-Environment=AIO_PORT=8091
+EnvironmentFile=-/etc/aiod.env
+ExecStart=/usr/local/bin/aiod start --host 127.0.0.1 --port 18091
 Restart=on-failure
 
 [Install]
 WantedBy=multi-user.target
 ```
 
-### supervisord
+Reload systemd and start the service:
 
-The prebuilt images run aiod this way, next to nginx and Chromium:
+```bash
+sudo systemctl daemon-reload
+sudo systemctl enable --now aiod
+```
+
+### supervisord
 
 ```ini
 [program:aiod]
-command=/usr/local/bin/aiod start
-environment=AIO_PORT="8091",AIO_API_KEY="my-secret-key"
+command=/usr/local/bin/aiod start --host 127.0.0.1 --port 18091
 autorestart=true
 stdout_logfile=/var/log/aiod.log
 redirect_stderr=true
@@ -66,131 +85,68 @@ redirect_stderr=true
 
 ### Windows service
 
-`aiod.exe` speaks the SCM protocol itself, and `aiod service-run` is the service entry point, so no NSSM or WinSW wrapper is involved. Register it from an elevated shell:
+Place `aiod.exe` in `C:\Program Files\aiod` and register the service from an elevated PowerShell prompt:
 
 ```powershell
-$exe = "C:\Program Files\aiod\aiod.exe"
-sc.exe create aiod binPath= "`"$exe`" service-run --host 0.0.0.0 --port 18091" start= auto obj= LocalSystem
+$command = '"C:\Program Files\aiod\aiod.exe" service-run --host 127.0.0.1 --port 18091'
+New-Service -Name aiod -BinaryPathName $command -StartupType Automatic
 sc.exe failure aiod reset= 86400 actions= restart/5000/restart/5000/restart/30000
-sc.exe start aiod
+Start-Service aiod
 ```
 
-A service has no console, so logs go to `%ProgramData%\aiod\logs\aiod.log`. Firewall rules, the Defender exclusion, and the verification steps are on [Windows](/daemon/basic/windows).
+To enable authentication, set `AIO_API_KEY` in the service environment. Logs are written to `%ProgramData%\aiod\logs\aiod.log`. See [Windows Support](/daemon/basic/windows) for desktop setup.
 
-## Run in a container
+## Container deployment
 
-### Image CMD
-
-Copy the binary into any image and make it the command:
+Copy the matching `aiod` binary into your existing image:
 
 ```dockerfile
 FROM your-base-image
-COPY aiod /usr/local/bin/aiod
-RUN chmod +x /usr/local/bin/aiod
-ENV AIO_PORT=8091
-EXPOSE 8091
-CMD ["aiod", "start"]
+COPY --chmod=0755 aiod /usr/local/bin/aiod
+EXPOSE 18091
+CMD ["/usr/local/bin/aiod", "start"]
 ```
 
-### Docker Compose
+Ensure the container reaps exited child processes; with Docker, use `--init` if the image has no init process. Native PTYs require a writable `/tmp`; on a read-only root filesystem, mount a writable `/tmp`.
 
-The same container, with `/health` as the healthcheck:
+## Auth and CORS
 
-```yaml
-services:
-  sandbox:
-    build: .
-    ports:
-      - "8091:8091"
-    environment:
-      AIO_PORT: 8091
-      AIO_API_KEY: ${AIO_API_KEY:-}
-    healthcheck:
-      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8091/health"]
-      interval: 10s
-      timeout: 3s
-      retries: 5
-```
+- Authentication is off by default; set `AIO_API_KEY` to enable it and send `Authorization: Bearer <key>` or `x-api-key: <key>` on protected requests.
+- When an API key is configured, include it when scraping `/metrics`; `/`, `/health`, `/v1/ping`, and OpenAPI document paths remain accessible without a key.
+- Set `AIO_ALLOWED_ORIGINS` to a comma-separated list or a JSON array. If it is unset, `aiod` reads `ORIGINS`; all origins are allowed when both are unset, and an explicit empty string or empty array prevents startup.
 
-The daemon always starts, even with no bash, no interpreter, no browser, and no desktop reachable. A missing capability degrades its own routes to `503`. It does not block startup.
+## Command isolation
 
-## Require an API key
+On Linux, `run-as` is the default command isolator; `bwrap` can be enabled for non-root commands via environment variables (root commands skip it):
 
-Pass a key to require authentication on every non-public route:
+- `AIO_EXEC_ISOLATOR`: defaults to `run-as`; accepts `bwrap` or `auto`. If the startup probe fails, `bwrap` refuses to start and `auto` falls back to `run-as`.
+- `AIO_BWRAP_RW_PATHS`: optional comma-separated existing paths to bind writable (defaults include `/tmp`, the target user's home directory, and the working directory).
+- `AIO_RUN_AS_NO_NEW_PRIVS`: on Linux, setting `true` applies `no_new_privs` when `run-as` switches users; it does not apply to commands launched directly under the same UID.
 
-```bash
-aiod start --api-key my-secret-key
-# or: AIO_API_KEY=my-secret-key aiod start
-```
-
-Clients send `Authorization: Bearer <key>` or `x-api-key: <key>`. A WebSocket, download, or other URL that cannot set headers takes `?api_key=` instead.
-
-These routes stay open either way:
-
-- `/`
-- `/health`
-- `/v1/ping`
-- `/v1/openapi.json`
-- `/v2/openapi.json`
-- `/internal/auth`
-
-With no key set, every route is open. Bind to a private interface, or keep the port off any public network.
-
-## Health vs. capability readiness
-
-| Check | Path | Answers |
-| --- | --- | --- |
-| Liveness | `GET /health` | The process is up (public, no key) |
-| Capability readiness | `GET /v1/capabilities` | Which domains are usable now |
-
-`/v1/capabilities` is cached for 5 s and refreshed in the background. Add `?refresh=true` to force a fresh probe. The domains it reports are `files`, `exec`, `code_interpreter`, `browser`, and `computer`.
-
-Restart on a failing `/health`. Gate traffic on `/v1/capabilities`, not on `/health` alone.
-
-A healthy process can still report a degraded or absent capability:
-
-- no bash on the host
-- no interpreter
-- no reachable Chromium
-- no desktop
-
-Check both directly:
-
-```bash
-curl -fsS "$BASE_URL/health"
-curl -fsS "$BASE_URL/v1/capabilities?refresh=true" -H "Authorization: Bearer $AIO_API_KEY"
-```
-
-## Logs
-
-aiod writes structured JSON to stdout, one line per request. Each line is tagged `HTTP_REQUEST` with method, path, status, `duration_ms`, `logid`, and `client_ip`.
-
-Point the container log driver or supervisor at stdout. There is no separate log file to tail. `AIO_RUST_LOG_LEVEL` (default `info`) controls verbosity.
+> [!WARNING]
+> To enable `bwrap` for non-root commands, the host policy must permit namespace creation and filesystem mounts. Avoid granting container privileges solely for `bwrap`.
 
 ## Environment variables
 
-| Variable | Default | Meaning |
+| Variable | Default | Purpose |
 | --- | --- | --- |
-| `AIO_HOST` | `0.0.0.0` | bind address |
-| `AIO_PORT` | `18091` | bind port |
-| `AIO_API_KEY` | unset | require a key on protected routes |
-| `AIO_RUNTIME_DIR` | auto | pid, sockets, scratch state |
-| `AIO_DEFAULT_USER` | daemon account | account used for commands, interpreters, and file ownership (Linux only) |
-| `AIO_API_SURFACE` | `full` | `full` (v1 + v2) or `v2` only |
-| `AIO_RUST_LOG_LEVEL` | `info` | log filter |
-| `OTEL_EXPORTER_OTLP_ENDPOINT` | unset | set to turn on OTLP trace export |
-
-Every flag has a matching environment variable (`--host`/`AIO_HOST`, `--port`/`AIO_PORT`, …). The flag wins when both are set.
+| `AIO_HOST` | `0.0.0.0` | Bind address |
+| `AIO_PORT` | `18091` | Listen port |
+| `AIO_RUNTIME_DIR` | Automatic | Runtime files and sockets |
+| `AIO_DEFAULT_USER` | Daemon account | Default Linux execution account, also used to determine file ownership on writes |
+| `AIO_EXEC_ISOLATOR` | `run-as` | Linux non-root command isolation (`run-as`, `bwrap`, `auto`; see [Command isolation](#command-isolation)) |
+| `AIO_RUN_AS_NO_NEW_PRIVS` | Unset | Controls `no_new_privs` when `run-as` switches users |
+| `AIO_COMPUTER_USE_URL` | `http://127.0.0.1:18100` | Desktop worker URL; empty disables proxying |
+| `AIO_RUST_LOG_LEVEL` | `info` | Log filter; see [Observability](/daemon/basic/observability) |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | Unset | OTLP trace destination |
 
 ## Troubleshooting
 
-| Status | Meaning |
+| Status | What to check |
 | --- | --- |
-| `503` | On `/v1/nodejs`, `/v1/code`, `/v2/code`: no matching interpreter on the host. Install `python3` or `node`; `capabilities.code_interpreter.missing` says what is missing |
-| `501` | On `/v1/jupyter`: no `ipykernel` importable and no `AIO_JUPYTER_ENDPOINT` set. Install `ipykernel`, or point `AIO_JUPYTER_ENDPOINT` at a Jupyter server |
-| `503` | On `/v1/browser/*`: no Chromium at `BROWSER_REMOTE_DEBUGGING_HOST:PORT` (default `127.0.0.1:9222`). Start Chromium with `--remote-debugging-port=9222` |
-| `503` | On `/v2/computer/*`: the `computer-use` worker is not reachable. Start it; check `AIO_COMPUTER_USE_URL` (default `http://127.0.0.1:18100`) |
-| `401` | On every `/v1/*` or `/v2/*` call: `AIO_API_KEY` is set. Send `Authorization: Bearer <key>` or `x-api-key: <key>`; `?api_key=` for WebSocket and downloads |
-| `400` | On `/v1/shell/ws` right after connecting: `durable=true` or `restore=true` without a `session_id`. `POST /v1/shell/sessions/create`, then attach with `?session_id=<id>` |
+| 401 | Verify API key configuration and request headers. |
+| 403 | Check the request's `Origin` against the effective origin list (`AIO_ALLOWED_ORIGINS`, or fallback `ORIGINS`). |
+| 501 | For Jupyter execution, check `ipykernel` on Linux builds with embedded kernel support; the Windows release requires a compatible `AIO_JUPYTER_ENDPOINT`. Session `interrupt` and `restart` require an external backend. |
+| 503 | Inspect `/v1/capabilities` for the interpreter, PowerShell 7, browser or desktop worker. |
 
-Full request/response details for every route are in the OpenAPI spec the running daemon serves: `/v1/openapi.json`, `/v2/openapi.json`. The v2 reference is also published as the [API Reference](/daemon/api). Kubernetes-specific guidance is in [Kubernetes](/daemon/ops/kubernetes).
+See [API reference](/daemon/api).

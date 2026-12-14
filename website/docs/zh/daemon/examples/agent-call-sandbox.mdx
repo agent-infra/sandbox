@@ -1,118 +1,19 @@
-import { ApiV1, ApiV2, Tab, Tabs } from '@theme';
+import { Tab, Tabs } from '@theme';
 
 # Agent 调用沙箱
 
-假设 agent 收到一个小任务：先把数据写入沙箱，再用命令和 Python 处理，最后读回结果。整个过程只需四次调用，所有步骤共享同一个文件系统。
+![Agent 四步任务流程](/architecture/aiod-agent-task.svg)
 
-![](/architecture/aiod-agent-task.svg)
+写入数据、用 shell 与 Python 处理并读回结果。示例使用同一沙箱中的文件、命令和本地 Python 解释器；若 Python 在外部 Jupyter 后端执行，请让内核和沙箱通过相同路径访问示例文件。
 
-## 要求
+需就绪能力：`files`、`exec`、`code_interpreter`（连接与初始化见 [示例准备](/zh/daemon/examples#示例准备)）。
 
-<ApiV2>
+> [!NOTE]
+> 以下示例使用 Unix 命令与路径。在 Windows `aiod.exe` 上，将四步中的路径统一改为 `C:/work/agent-data.txt` 与 `C:/work/agent-result.txt`，第 2 步改用 `POST /v1/powershell/exec`，请求体为 `{"command":"(Get-Content -LiteralPath 'C:/work/agent-data.txt').Count"}`（预期输出 `4`）。
 
-`GET /v2/sandbox` 的 `capabilities` 中应包含 `files`、`exec` 和 `code_interpreter`。
+## SDK
 
-</ApiV2>
-
-<ApiV1>
-
-`GET /v1/capabilities` 的返回结果中应包含 `files`、`exec` 和 `code_interpreter`。
-
-</ApiV1>
-
-设置了 `AIO_API_KEY` 时，将 key 作为 bearer token 发送。
-
-## 调用循环
-
-每一步是一次调用。命令和代码都能读到第 1 步写入的文件，因为所有 plane 共享同一个文件系统：
-
-<ApiV2>
-
-每次调用都经过共享的 `Aio` helper（见 [约定](/zh/daemon/examples#约定)），它会把返回结构拆到 `data`。
-
-<Tabs groupId="sdk-lang">
-<Tab label="Python">
-
-```python
-BASE_URL = "http://127.0.0.1:18091"
-sb = Aio(BASE_URL)
-
-def run() -> None:
-    # 1. Write the input file.
-    sb.post("/v2/fs/write", path="/tmp/agent-data.txt", content="3\n7\n12\n5\n")
-
-    # 2. Run a command on it.
-    cmd = sb.post("/v2/commands", command="wc -l /tmp/agent-data.txt")
-    print("bash:", cmd["output"].strip(), "exit", cmd["exit_code"])
-    # bash: 4 /tmp/agent-data.txt exit 0
-
-    # 3. Execute Python that reads the file and writes a result.
-    code = (
-        "nums = [int(l) for l in open('/tmp/agent-data.txt').read().split()]\n"
-        "open('/tmp/agent-result.txt', 'w').write(str(sum(nums)))\n"
-        "print('sum written')"
-    )
-    ran = sb.post("/v2/code/execute", language="python", code=code)
-    print("code:", ran["stdout"].strip(), "status", ran["status"])
-    # code: sum written status ok
-
-    # 4. Read the result back.
-    result = sb.get("/v2/fs/read", path="/tmp/agent-result.txt")
-    print("result:", result["content"])
-    # result: 27
-
-if __name__ == "__main__":
-    run()
-```
-
-</Tab>
-<Tab label="TypeScript">
-
-```ts
-const BASE_URL = "http://127.0.0.1:18091";
-const sb = new Aio(BASE_URL);
-
-async function run(): Promise<void> {
-  // 1. Write the input file.
-  await sb.post("/v2/fs/write", {
-    path: "/tmp/agent-data.txt",
-    content: "3\n7\n12\n5\n",
-  });
-
-  // 2. Run a command on it.
-  const cmd = await sb.post<any>("/v2/commands", {
-    command: "wc -l /tmp/agent-data.txt",
-  });
-  console.log("bash:", cmd.output.trim(), "exit", cmd.exit_code);
-  // bash: 4 /tmp/agent-data.txt exit 0
-
-  // 3. Execute Python that reads the file and writes a result.
-  const code =
-    "nums = [int(l) for l in open('/tmp/agent-data.txt').read().split()]\n" +
-    "open('/tmp/agent-result.txt', 'w').write(str(sum(nums)))\n" +
-    "print('sum written')";
-  const ran = await sb.post<any>("/v2/code/execute", { language: "python", code });
-  console.log("code:", ran.stdout.trim(), "status", ran.status);
-  // code: sum written status ok
-
-  // 4. Read the result back.
-  const path = "/tmp/agent-result.txt";
-  const result = await sb.get<any>(`/v2/fs/read?path=${encodeURIComponent(path)}`);
-  console.log("result:", result.content);
-  // result: 27
-}
-
-run();
-```
-
-</Tab>
-</Tabs>
-
-</ApiV2>
-
-<ApiV1>
-
-四次调用 1.x SDK 都覆盖；结果放在 `data` 下，TypeScript 里是 `body.data`。
+串联四步任务并读回计算结果 27；每一步确认成功后再继续，因此只会读到完整的结果文件：
 
 <Tabs groupId="sdk-lang">
 <Tab label="Python">
@@ -120,36 +21,35 @@ run();
 ```python
 from agent_sandbox import Sandbox
 
-BASE_URL = "http://127.0.0.1:18091"
+BASE_URL = "http://127.0.0.1:18091"  # 预构建镜像请改为 8080 端口
 client = Sandbox(base_url=BASE_URL)
-# headers={"x-api-key": "<key>"} when AIO_API_KEY is set
+SUM_CODE = (
+    "nums = [int(l) for l in open('/tmp/agent-data.txt').read().split()]\n"
+    "open('/tmp/agent-result.txt', 'w').write(str(sum(nums)))\n"
+    "print('sum written')"
+)
 
-def run() -> None:
-    # 1. Write the input file.
-    client.file.write_file(file="/tmp/agent-data.txt", content="3\n7\n12\n5\n")
+# 1. 写入输入文件
+written = client.file.write_file(file="/tmp/agent-data.txt", content="3\n7\n12\n5\n")
+assert written.success, written.message
 
-    # 2. Run a command on it.
-    cmd = client.bash.exec(command="wc -l /tmp/agent-data.txt").data
-    print("bash:", cmd.output.strip(), "exit", cmd.exit_code)
-    # bash: 4 /tmp/agent-data.txt exit 0
+# 2. 用 Bash 统计行数
+cmd = client.bash.exec(command="wc -l /tmp/agent-data.txt")
+assert cmd.success and cmd.data.exit_code == 0, cmd.message
+print("bash:", (cmd.data.stdout or "").strip())
+# → bash: 4 /tmp/agent-data.txt
 
-    # 3. Execute Python that reads the file and writes a result.
-    code = (
-        "nums = [int(l) for l in open('/tmp/agent-data.txt').read().split()]\n"
-        "open('/tmp/agent-result.txt', 'w').write(str(sum(nums)))\n"
-        "print('sum written')"
-    )
-    ran = client.code.execute_code(language="python", code=code).data
-    print("code:", ran.stdout.strip(), "status", ran.status)
-    # code: sum written status ok
+# 3. 用 Python 读取同一文件并写入求和结果
+ran = client.code.execute_code(language="python", code=SUM_CODE)
+assert ran.success and ran.data.status == "ok", ran.message
+print("code:", (ran.data.stdout or "").strip())
+# → code: sum written
 
-    # 4. Read the result back.
-    result = client.file.read_file(file="/tmp/agent-result.txt").data
-    print("result:", result.content)
-    # result: 27
-
-if __name__ == "__main__":
-    run()
+# 4. 读回结果文件
+res = client.file.read_file(file="/tmp/agent-result.txt")
+assert res.success, res.message
+print("result:", res.data.content)
+# → result: 27
 ```
 
 </Tab>
@@ -158,56 +58,99 @@ if __name__ == "__main__":
 ```ts
 import { SandboxClient } from "@agent-infra/sandbox";
 
-const BASE_URL = "http://127.0.0.1:18091";
+const BASE_URL = "http://127.0.0.1:18091"; // 预构建镜像请改为 8080 端口
 const client = new SandboxClient({ environment: BASE_URL });
-// headers: { "x-api-key": "<key>" } when AIO_API_KEY is set
+const SUM_CODE =
+  "nums = [int(l) for l in open('/tmp/agent-data.txt').read().split()]\n" +
+  "open('/tmp/agent-result.txt', 'w').write(str(sum(nums)))\n" +
+  "print('sum written')";
 
-async function run(): Promise<void> {
-  // 1. Write the input file.
-  await client.file.writeFile({
-    file: "/tmp/agent-data.txt",
-    content: "3\n7\n12\n5\n",
-  });
-
-  // 2. Run a command on it.
-  const cmd = (
-    (await client.bash.exec({ command: "wc -l /tmp/agent-data.txt" })) as any
-  ).body.data;
-  console.log("bash:", cmd.output.trim(), "exit", cmd.exit_code);
-  // bash: 4 /tmp/agent-data.txt exit 0
-
-  // 3. Execute Python that reads the file and writes a result.
-  const code =
-    "nums = [int(l) for l in open('/tmp/agent-data.txt').read().split()]\n" +
-    "open('/tmp/agent-result.txt', 'w').write(str(sum(nums)))\n" +
-    "print('sum written')";
-  const ran = (
-    (await client.code.executeCode({ language: "python", code } as any)) as any
-  ).body.data;
-  console.log("code:", ran.stdout.trim(), "status", ran.status);
-  // code: sum written status ok
-
-  // 4. Read the result back.
-  const result = (
-    (await client.file.readFile({ file: "/tmp/agent-result.txt" })) as any
-  ).body.data;
-  console.log("result:", result.content);
-  // result: 27
+// 解包 SDK 响应：HTTP 失败、success 为假或 data 为错误对象时抛错
+type Res<T> = { ok: true; body: { success?: boolean; message?: string; data?: T } } | { ok: false; error: unknown };
+function must<T extends object>(r: Res<T>): Exclude<T, { error_type: string }> {
+  if (!r.ok || !r.body.success || !r.body.data || "error_type" in r.body.data) {
+    throw new Error(r.ok ? r.body.message : JSON.stringify(r.error));
+  }
+  return r.body.data as Exclude<T, { error_type: string }>;
 }
 
-run();
+// 1. 写入输入文件
+must(await client.file.writeFile({ file: "/tmp/agent-data.txt", content: "3\n7\n12\n5\n" }));
+
+// 2. 用 Bash 统计行数
+const cmd = must(await client.bash.exec({ command: "wc -l /tmp/agent-data.txt" }));
+if (cmd.exit_code !== 0) throw new Error(`bash exit ${cmd.exit_code}`);
+console.log("bash:", (cmd.stdout ?? "").trim());
+// → bash: 4 /tmp/agent-data.txt
+
+// 3. 用 Python 读取同一文件并写入求和结果
+const ran = must(await client.code.executeCode({ language: "python", code: SUM_CODE }));
+if (ran.status !== "ok") throw new Error(`code status ${ran.status}`);
+console.log("code:", (ran.stdout ?? "").trim());
+// → code: sum written
+
+// 4. 读回结果文件
+const res = must(await client.file.readFile({ file: "/tmp/agent-result.txt" }));
+console.log("result:", res.content);
+// → result: 27
 ```
 
 </Tab>
 </Tabs>
 
-</ApiV1>
+## REST
 
-两种写法打印同样三行，留下同样两个文件。`wc -l` 会给计数补空格，因此示例输出中的 `4 /tmp/agent-data.txt` 是用 `strip()` 去掉前导空格后的结果。
+同样四步也可直接调用 `/v1/*`：沿用上文的 `BASE_URL` 与 `SUM_CODE`，用 [示例准备](/zh/daemon/examples#示例准备) 中的 `Aio` helper（自动检查 HTTP 状态与 `success` 并解包 `data`）或 `curl`。启用鉴权时为 `Aio` 传入第二个参数 `api_key`（`curl` 附加 `-H "x-api-key: <key>"`）：
 
-## 相关页面
+<Tabs groupId="sdk-lang">
+<Tab label="Python">
 
-- [MCP 调用](/zh/daemon/examples/mcp) —— 同样四步，走一个 JSON-RPC 端点
-- [代码执行](/zh/daemon/examples/code-execution) —— 会话与 kernel
-- [文件操作](/zh/daemon/examples/file-ops) —— 文件 API 与错误处理
-- [交互式终端](/zh/daemon/examples/terminal) —— 用实时 shell 代替一次性命令
+```python
+sb = Aio(BASE_URL)
+sb.post("/v1/file/write", file="/tmp/agent-data.txt", content="3\n7\n12\n5\n")
+counted = sb.post("/v1/bash/exec", command="wc -l /tmp/agent-data.txt")
+assert counted["exit_code"] == 0, counted
+summed = sb.post("/v1/code/execute", language="python", code=SUM_CODE)
+assert summed["status"] == "ok", summed
+print("result:", sb.post("/v1/file/read", file="/tmp/agent-result.txt")["content"])
+# → result: 27
+```
+
+</Tab>
+<Tab label="TypeScript">
+
+```ts
+const sb = new Aio(BASE_URL);
+await sb.post("/v1/file/write", { file: "/tmp/agent-data.txt", content: "3\n7\n12\n5\n" });
+const counted = await sb.post<{ exit_code?: number }>("/v1/bash/exec", { command: "wc -l /tmp/agent-data.txt" });
+if (counted.exit_code !== 0) throw new Error(`bash exit ${counted.exit_code}`);
+const summed = await sb.post<{ status: string }>("/v1/code/execute", { language: "python", code: SUM_CODE });
+if (summed.status !== "ok") throw new Error(`code status ${summed.status}`);
+console.log("result:", (await sb.post<{ content: string }>("/v1/file/read", { file: "/tmp/agent-result.txt" })).content);
+// → result: 27
+```
+
+</Tab>
+<Tab label="curl">
+
+```bash
+set -euo pipefail
+BASE_URL="${BASE_URL:-http://127.0.0.1:18091}"
+# call <路由> <JSON 请求体> [jq 断言]：HTTP 失败或断言不成立时退出
+call() { curl -fsS -X POST "$BASE_URL$1" -H "Content-Type: application/json" -d "$2" | jq -e "select(${3:-.success})"; }
+
+call /v1/file/write '{"file":"/tmp/agent-data.txt","content":"3\n7\n12\n5\n"}'
+call /v1/bash/exec '{"command":"wc -l /tmp/agent-data.txt"}' '.success and .data.exit_code == 0'
+call /v1/code/execute '{"language":"python","code":"nums = [int(l) for l in open(\"/tmp/agent-data.txt\").read().split()]\nopen(\"/tmp/agent-result.txt\", \"w\").write(str(sum(nums)))\nprint(\"sum written\")"}' '.success and .data.status == "ok"'
+call /v1/file/read '{"file":"/tmp/agent-result.txt"}' '.success and .data.content == "27"'
+```
+
+</Tab>
+</Tabs>
+
+## 相关文档
+
+- [MCP 工具调用](/zh/daemon/examples/mcp)：通过 `POST /mcp` 完成相同四步任务
+- [代码执行](/zh/daemon/examples/code-execution)：有状态会话与 `stateful: true`
+- [文件操作](/zh/daemon/examples/file-ops)：`/v1/file/*` 读写、搜索与错误检查
+- [交互式终端](/zh/daemon/examples/terminal)：常驻 PTY 会话

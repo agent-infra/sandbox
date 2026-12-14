@@ -7,17 +7,17 @@
   {
     "type": "file",
     "name": "mcp",
-    "label": "MCP 调用"
+    "label": "MCP 工具调用"
   },
   {
     "type": "file",
     "name": "browser-cdp",
-    "label": "浏览器（CDP）"
+    "label": "CDP 连接"
   },
   {
     "type": "file",
     "name": "browser-use",
-    "label": "Browser Use"
+    "label": "浏览器自动化"
   },
   {
     "type": "file",
@@ -37,6 +37,6 @@
   {
     "type": "file",
     "name": "computer-use",
-    "label": "Computer Use"
+    "label": "桌面自动化"
   }
 ]

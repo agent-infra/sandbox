@@ -2,81 +2,40 @@ import { Tab, Tabs } from '@theme';
 
 # Node.js
 
-`/v1/nodejs/execute` is aiod's JavaScript execution route: scripts, JSON processing, web tooling, JS-based automation.
+![Stateless and stateful Node.js calls](/architecture/aiod-nodejs-exec.svg)
 
-It always runs on the daemon's native REPL, a process spawned directly, needing only `node` on `PATH`. No external service is required.
+`/v1/nodejs/execute` runs JavaScript directly in a native Node.js REPL with no external service. The same runtime is also reachable via [`POST /v1/code/execute`](/daemon/basic/code) with `language: "javascript"` (`node`, `nodejs`, `js`).
 
-The same execution is also reachable by language, not just by route. Pass `language: "javascript"` (or `"node"`) to [`POST /v2/code/execute`](/daemon/basic/code). There is no separate `/v2/nodejs`.
+## Execute code
 
-## What it needs
-
-`node` on `PATH`. `GET /v1/capabilities` confirms it: `code_interpreter.kinds` contains `nodejs`, `javascript_backend` is `native`, and `default_node` names the binary that will be spawned — `NODE_VERSION` or `NODE_CODE_EXEC_VERSION` choose it where several are installed.
-
-## Run a snippet
-
-A call without `session_id` keeps nothing after it returns:
-
-```bash
-curl -X POST "$BASE_URL/v1/nodejs/execute" \
-  -H "Content-Type: application/json" \
-  -d '{"code": "console.log(process.version); console.log(JSON.stringify({ ok: true }));"}'
-```
-
-Request body:
-
-```json
-{
-  "code": "console.log(process.version); console.log(JSON.stringify({ ok: true }));"
-}
-```
-
-The request fields are the same as the code plane's: `code` (required), `session_id`, `stateful`, `timeout` (1–900 s, default 30), `cwd`, `user`. The response has the same shape; this route represents an empty stream as `""` rather than `null`.
-
-`console.log` becomes a `stream` output; the cell's last expression becomes an `execute_result` with a `text/plain` value, so `globalThis.n = 41` answers with `41` even though nothing was printed.
-
-## Runtime info
-
-```bash
-curl "$BASE_URL/v1/nodejs/info"
-```
-
-`runtime_packages` and `global_packages` are always empty here. What is installed comes from [`GET /v2/sandbox/packages?lang=nodejs`](/daemon/basic/sandbox).
-
-## Sessions
-
-Pass `session_id` to keep globals across calls. Session state lives in memory: it persists within the session but is gone after `aiod` restarts.
-
-| Route | Purpose | Notes |
-| --- | --- | --- |
-| `POST /v1/nodejs/sessions` | Open one up front | Optional `session_id`, `cwd`, `user` |
-| `GET /v1/nodejs/sessions` | List them | Each entry has `cwd`, `state`, `max_idle_time` |
-| `GET /v1/nodejs/sessions/{id}` | Read one | An unknown id is a `404` |
-| `DELETE /v1/nodejs/sessions/{id}` | End one | Answers `deleted` |
-| `DELETE /v1/nodejs/sessions` | End all of them | Answers `cleaned_sessions` |
-
-Sessions share the native code plane's limits: up to 20 at once, idle-closed after 1800 s (`AIO_CODE_MAX_SESSIONS` / `AIO_CODE_SESSION_TIMEOUT_SECS`). One more than that is a `429`.
-
-Both SDKs cover execution and session management:
+Each call is stateless by default. Pass `stateful: true` to start a session; if you omit `session_id`, read the generated ID from `data.session_id` and pass that ID with `stateful: true` on subsequent calls.
 
 <Tabs groupId="sdk-lang">
 <Tab label="Python">
 
 ```python
+from agent_sandbox import Sandbox
+
 client = Sandbox(base_url=BASE_URL)
 
-# 1. A stateless call: nothing survives it.
+# 1. Run once
 run = client.nodejs.execute_code(code="console.log(1 + 1)").data
-print(run.outputs[0].text.strip())   # 2
+print(run.stdout.strip())   # 2
 
-# 2. A session keeps globals between calls.
-client.nodejs.execute_code(session_id="js-repl", code="globalThis.count = 1")
+# 2. Increment a counter across calls
+client.nodejs.execute_code(
+    session_id="js-repl",
+    stateful=True,
+    code="globalThis.count = 1",
+)
 run = client.nodejs.execute_code(
     session_id="js-repl",
+    stateful=True,
     code="globalThis.count += 1; console.log(globalThis.count)",
 ).data
 print(run.stdout.strip(), run.execution_count)   # 2 2
 
-# 3. Close it.
+# 3. Close the session
 client.nodejs.delete_session("js-repl")
 ```
 
@@ -84,42 +43,68 @@ client.nodejs.delete_session("js-repl")
 <Tab label="TypeScript">
 
 ```ts
+import { SandboxClient } from "@agent-infra/sandbox";
+
 const client = new SandboxClient({ environment: BASE_URL });
 
-// 1. A stateless call: nothing survives it.
-const run = (await client.nodejs.executeCode({
+// 1. Run once
+const run = await client.nodejs.executeCode({
   code: "console.log(1 + 1)",
-} as any)) as any;
-console.log(run.body.data.outputs[0].text.trim());   // 2
+});
+if (run.ok && run.body.success && run.body.data && run.body.data.status === "ok") {
+  console.log(run.body.data.stdout?.trim()); // 2
+}
 
-// 2. A session keeps globals between calls.
+// 2. Increment a counter across calls
 await client.nodejs.executeCode({
   session_id: "js-repl",
+  stateful: true,
   code: "globalThis.count = 1",
-} as any);
-const next = (await client.nodejs.executeCode({
+});
+const next = await client.nodejs.executeCode({
   session_id: "js-repl",
+  stateful: true,
   code: "globalThis.count += 1; console.log(globalThis.count)",
-} as any)) as any;
-console.log(next.body.data.stdout.trim(), next.body.data.execution_count);   // 2 2
+});
+if (next.ok && next.body.success && next.body.data && next.body.data.status === "ok") {
+  console.log(next.body.data.stdout?.trim()); // 2
+}
 
-// 3. Close it.
-await client.nodejs.deleteSession("js-repl" as any);
+// 3. Close the session
+await client.nodejs.deleteSession("js-repl");
 ```
 
 </Tab>
 </Tabs>
 
-Which SDK calls reach this route unchanged is listed in [1.x SDK compatibility](/daemon/start/migration#1x-sdk-compatibility).
+| Parameter | Notes |
+| --- | --- |
+| `code` | Required JavaScript source with top-level `await` support; Web APIs such as `fetch` and `WebSocket` are available when the selected Node.js runtime provides them |
+| `stateful` | Defaults to `false`; set to `true` to create or reuse a session and keep globals |
+| `session_id` | Used with `stateful: true` to name or reuse a session (optional on the first call — reuse `data.session_id`); unlike [Jupyter](/daemon/basic/jupyter), passing it alone runs statelessly and returns a top-level `hint` |
+| `timeout` | Defaults to 30 s, accepts 1–900 s |
+| `cwd` | Working directory, applied when creating a session |
+| `user` | Account for a new execution environment; switching to another UID requires `aiod` running as root on Linux; omit on Windows; existing sessions keep their original account |
+
+`console.log` produces a `stream` output, and the last expression's value is returned as an `execute_result` (`text/plain`).
+
+## Sessions and runtime
+
+| Route | Purpose | Notes |
+| --- | --- | --- |
+| `POST /v1/nodejs/sessions` | Create a session up front | Optional `session_id`, `cwd`, `user` |
+| `GET /v1/nodejs/sessions` | List active sessions | Returns `data.sessions` keyed by session ID, with `cwd`, `state`, and `max_idle_time` (ms) |
+| `GET /v1/nodejs/sessions/{id}` | Read one session | Unknown ID returns 404 |
+| `DELETE /v1/nodejs/sessions/{id}` | End one session | Returns `deleted` |
+| `DELETE /v1/nodejs/sessions` | End all sessions | Returns `cleaned_sessions` |
+
+- Native Node.js sessions live in memory only and clear on `aiod` restart. Limits are tracked per language, defaulting to 20 Node.js sessions (`AIO_CODE_MAX_SESSIONS`) and 1800 s of idle time (`AIO_CODE_SESSION_TIMEOUT_SECS`). Creating a session at capacity evicts the least-recently-used idle Node.js session, or the least-recently-used active one if all are executing.
+- Runtime lookup: inspect `data.code_interpreter.default_node` in `GET /v1/capabilities` for the resolved interpreter. Use `NODE_VERSION` or `NODE_CODE_EXEC_VERSION` to prefer an installed version; if unresolved, `aiod` falls back to `node` on `PATH`.
+- Query [`GET /v1/sandbox/packages/nodejs`](/daemon/basic/sandbox) for globally installed packages (`/v1/nodejs/info` returns runtime info with empty package arrays).
 
 ## Errors and timeouts
 
-A throw is an `HTTP 200` with `success: false` and `status: "error"`. The `error` output carries `ename`, `evalue`, and a `traceback` whose frames name `evalmachine.<anonymous>`, since the code runs in a VM context rather than as a file.
+- Exceptions: return HTTP 200 with `success: false` and `data.status: "error"`. Find the entry in `data.outputs` whose `output_type` is `error` and read its `ename`, `evalue`, and `traceback`.
+- Timeouts: terminate the process and return `data.status: "timeout"`; native sessions lose their globals.
 
-A run past its `timeout` answers `status: "timeout"` and `execution timed out after 2000ms; session state was reset` in both `stderr` and the `error` output. The daemon kills the interpreter five seconds past the deadline; the session stays open with an empty namespace.
-
-## Choosing an API
-
-- `/v1/nodejs/execute` for JavaScript-specific execution.
-- [`/v2/code/execute`](/daemon/basic/code) (or `/v1/code/execute`) when your caller picks the language dynamically.
-- [`/v1/bash/exec`](/daemon/basic/bash) or `/v2/commands` for shell commands such as `npm install`.
+Use [Code Interpreter](/daemon/basic/code) for dynamic multi-language dispatch, and [Bash (Commands)](/daemon/basic/bash) (`/v1/powershell/exec` on Windows) for shell commands such as `npm install`.

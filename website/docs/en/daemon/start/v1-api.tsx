@@ -9,9 +9,7 @@ import '../api.scss';
 
 import '@scalar/api-reference-react/style.css';
 
-// The 1.x-compatible surface, rendered from the spec the runtime itself emits
-// (`aiod print-openapi` → /public/daemon/v1/openapi.json) — there is no manually
-// maintained route list for 2.0.
+// Both page URLs render the same specification from aiod print-openapi.
 export const APIPage = () => {
   const dark = useDark();
   const t = useI18n();

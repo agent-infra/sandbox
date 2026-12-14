@@ -1,82 +1,49 @@
-import { ApiV1, ApiV2, Tab, Tabs } from '@theme';
+import { Tab, Tabs } from '@theme';
 
 # Interactive Terminal
 
-This example follows a command that needs ongoing interaction: create a terminal session, attach to its PTY, run a command, send input, then reattach after the socket drops.
+![Terminal session flow](/architecture/aiod-terminal-flow.svg)
 
-![](/architecture/aiod-terminal-flow.svg)
+`/v1/shell/*` provides persistent PTY sessions: run commands one by one over REST, attach WebSocket to the same session for live I/O, and replay buffered output after a reconnect.
 
-## Requirements
+> [!NOTE]
+> Linux and macOS only; use `/v1/powershell/*` on Windows.
 
-<ApiV2>
+Requires `exec.pty: true` (see [Setup](/daemon/examples#setup)).
 
-`GET /v2/sandbox` should report an available `capabilities.exec.pty`.
+## 1. Persistent terminal session
 
-</ApiV2>
-
-<ApiV1>
-
-`GET /v1/capabilities` should report `exec` with `pty`.
-
-</ApiV1>
-
-## Create a session, then attach
-
-A socket attaches to a session that already exists; opening one without naming a session gets a shell that is reclaimed on idle. Create the session first to keep it — `durable` and `restore` also need an explicit id and answer `400` without one:
-
-<ApiV2>
+`cd` and `export` persist across calls in one session; when a program started with `async_mode` prompts for input, wait for the prompt before writing a line with `write_to_process`:
 
 <Tabs groupId="sdk-lang">
 <Tab label="Python">
 
 ```python
-BASE_URL = "http://127.0.0.1:18091"
-WS_BASE_URL = "ws://127.0.0.1:18091"
-sb = Aio(BASE_URL)
-
-session_id = sb.post("/v2/pty/sessions", id="demo-1")["session_id"]
-WS_URL = f"{WS_BASE_URL}/v2/pty/sessions/{session_id}/ws"
-print(session_id)
-# demo-1
-```
-
-</Tab>
-<Tab label="TypeScript">
-
-```ts
-const BASE_URL = "http://127.0.0.1:18091";
-const WS_BASE_URL = "ws://127.0.0.1:18091";
-const sb = new Aio(BASE_URL);
-
-const { session_id } = await sb.post<any>("/v2/pty/sessions", { id: "demo-1" });
-const WS_URL = `${WS_BASE_URL}/v2/pty/sessions/${session_id}/ws`;
-console.log(session_id);
-// demo-1
-```
-
-</Tab>
-</Tabs>
-
-The id is yours to choose, so a caller that already has a name for the work can address the terminal by it.
-
-</ApiV2>
-
-<ApiV1>
-
-<Tabs groupId="sdk-lang">
-<Tab label="Python">
-
-```python
+import time
 from agent_sandbox import Sandbox
 
-BASE_URL = "http://127.0.0.1:18091"
-WS_BASE_URL = "ws://127.0.0.1:18091"
+BASE_URL = "http://127.0.0.1:18091"  # Use :8080 for prebuilt images.
 client = Sandbox(base_url=BASE_URL)
+shell = client.shell
 
-session_id = client.shell.create_session().data.session_id
-WS_URL = f"{WS_BASE_URL}/v1/shell/ws?session_id={session_id}"
-print(session_id)
-# 3c2a99fd-c16c-408b-9298-5126e1d00def
+shell.create_session(id="demo-1")
+shell.exec_command(id="demo-1", command="cd /tmp && export APP=demo")
+res = shell.exec_command(id="demo-1", command='echo "$(pwd) $APP"').data
+print(res.output)
+# /tmp demo
+
+# Interactive input: start read asynchronously, wait for the prompt, write one line, then wait for it to finish.
+shell.exec_command(id="demo-1", command='read -p "name: " n && echo "hi $n"', async_mode=True)
+for _ in range(20):  # Poll output until the prompt appears.
+    if "name: " in (shell.view(id="demo-1").data.output or ""):
+        break
+    time.sleep(0.1)
+else:
+    raise TimeoutError("prompt not ready")
+shell.write_to_process(id="demo-1", input="Ada", press_enter=True)
+shell.wait_for_process(id="demo-1", seconds=5)
+print(shell.view(id="demo-1").data.output)
+# … hi Ada
 ```
 
 </Tab>
@@ -85,48 +52,43 @@ print(session_id)
 ```ts
 import { SandboxClient } from "@agent-infra/sandbox";
 
-const BASE_URL = "http://127.0.0.1:18091";
-const WS_BASE_URL = "ws://127.0.0.1:18091";
+const BASE_URL = "http://127.0.0.1:18091"; // Use :8080 for prebuilt images.
 const client = new SandboxClient({ environment: BASE_URL });
+const { shell } = client;
 
-const { session_id } = ((await client.shell.createSession()) as any).body.data;
-const WS_URL = `${WS_BASE_URL}/v1/shell/ws?session_id=${session_id}`;
-console.log(session_id);
-// 3c2a99fd-c16c-408b-9298-5126e1d00def
+await shell.createSession({ id: "demo-1" });
+await shell.execCommand({ id: "demo-1", command: "cd /tmp && export APP=demo" });
+const res = await shell.execCommand({ id: "demo-1", command: 'echo "$(pwd) $APP"' });
+if (!res.ok) throw new Error("execCommand failed");
+console.log(res.body.data?.output);
+// /tmp demo
+
+// Interactive input: start read asynchronously, wait for the prompt, write one line, then wait for it to finish.
+await shell.execCommand({ id: "demo-1", command: 'read -p "name: " n && echo "hi $n"', async_mode: true });
+let prompted = false;
+for (let i = 0; i < 20; i++) { // Poll output until the prompt appears.
+  const snap = await shell.view({ id: "demo-1" });
+  if (snap.ok && (snap.body.data?.output ?? "").includes("name: ")) { prompted = true; break; }
+  await new Promise((r) => setTimeout(r, 100));
+}
+if (!prompted) throw new Error("prompt not ready");
+await shell.writeToProcess({ id: "demo-1", input: "Ada", press_enter: true });
+await shell.waitForProcess({ id: "demo-1", seconds: 5 });
+const viewed = await shell.view({ id: "demo-1" });
+if (viewed.ok) console.log(viewed.body.data?.output);
+// … hi Ada
 ```
 
 </Tab>
 </Tabs>
 
-The daemon mints the id; there is no way to ask for one.
+Send `\u0003` (Ctrl-C) to interrupt the foreground command and keep the terminal. `kill_process` terminates the whole session, including its shell. Leave `demo-1` open for the reconnect example.
 
-</ApiV1>
+## 2. WebSocket attach and reconnect
 
-A command does not need a socket connection.
+![Reconnect replay](/architecture/aiod-terminal-reconnect.svg)
 
-<ApiV2>
-
-`POST /v2/pty/sessions/{id}/exec {command}` runs the command in the same terminal.
-
-</ApiV2>
-
-<ApiV1>
-
-`POST /v1/shell/exec {command, id}` runs the command in the same terminal.
-
-</ApiV1>
-
-The response includes:
-
-```text
-session_id, command, status, output, console, exit_code
-```
-
-REST and WebSocket share one shell, so a file created through REST is visible to `ls` in the attached terminal.
-
-## Attach a client
-
-Both routes speak the same messages, so one client covers either — it sends a command, prints what comes back, and runs until you stop it:
+The server keeps buffering session output: attaching with `session_id` yields `ready`, the buffered replay (`restore_output`), and `terminal_restored` before live `output`; `process_exit` arrives only when the shell process exits. The server sends a `ping` frame every 30 seconds by default; clients can detect a lost connection according to their own timeout policy:
 
 <Tabs groupId="sdk-lang">
 <Tab label="Python">
@@ -134,278 +96,74 @@ Both routes speak the same messages, so one client covers either — it sends a 
 ```python
 import asyncio, json, websockets
 
+# http:// → ws://, https:// → wss://
+WS_URL = BASE_URL.replace("http", "ws", 1) + "/v1/shell/ws?session_id=demo-1"
+
+async def read_until(ws, done):
+    while True:
+        msg = json.loads(await ws.recv())
+        if msg["type"] == "error":
+            raise RuntimeError(msg)
+        if msg["type"] in ("output", "restore_output"):
+            print(msg["data"], end="", flush=True)
+        if done(msg):
+            return
+
 async def main():
-    # Append &api_key=<key> to WS_URL when AIO_API_KEY is set.
     async with websockets.connect(WS_URL) as ws:
+        await read_until(ws, lambda m: m["type"] == "terminal_restored")
         await ws.send(json.dumps({"type": "input", "data": "uname -s\n"}))
-        async for raw in ws:
-            msg = json.loads(raw)
-            if msg["type"] in ("output", "restore_output"):
-                print(msg["data"], end="", flush=True)
+        await read_until(ws, lambda m: any(s in m.get("data", "") for s in ("Linux", "Darwin")))
+    # Disconnected: commands keep running and output is buffered.
+    client.shell.exec_command(id="demo-1", command='echo "while disconnected"')
+    async with websockets.connect(WS_URL) as ws:
+        await read_until(ws, lambda m: m["type"] == "terminal_restored")
 
 asyncio.run(main())
-# ~ $ uname -s
-# Darwin
-# ~ $
+client.shell.cleanup_session("demo-1")
 ```
 
 </Tab>
 <Tab label="TypeScript">
 
 ```ts
+import { on, once } from "node:events";
 import WebSocket from "ws";
 
-// Append &api_key=<key> to WS_URL when AIO_API_KEY is set.
-const ws = new WebSocket(WS_URL);
+// http:// → ws://, https:// → wss://
+const WS_URL = `${BASE_URL.replace(/^http/, "ws")}/v1/shell/ws?session_id=demo-1`;
+type Frame = { type: string; data?: string };
 
-ws.on("open", () => ws.send(JSON.stringify({ type: "input", data: "uname -s\n" })));
-ws.on("message", (raw) => {
-  const msg = JSON.parse(raw.toString());
-  if (msg.type === "output" || msg.type === "restore_output") {
-    process.stdout.write(msg.data);
+async function readUntil(ws: WebSocket, done: (f: Frame) => boolean) {
+  for await (const [raw] of on(ws, "message")) {
+    const f = JSON.parse(String(raw)) as Frame;
+    if (f.type === "error") throw new Error(String(raw));
+    if (f.type === "output" || f.type === "restore_output") process.stdout.write(f.data ?? "");
+    if (done(f)) return;
   }
-});
-setInterval(
-  () => ws.send(JSON.stringify({ type: "ping", timestamp: Date.now() })),
-  30_000,
-);
-// ~ $ uname -s
-// Darwin
-// ~ $
+}
+
+const first = new WebSocket(WS_URL);
+await readUntil(first, (f) => f.type === "terminal_restored");
+first.send(JSON.stringify({ type: "input", data: "uname -s\n" }));
+await readUntil(first, (f) => /Linux|Darwin/.test(f.data ?? ""));
+first.close();
+await once(first, "close");
+// Disconnected: commands keep running and output is buffered.
+await client.shell.execCommand({ id: "demo-1", command: 'echo "while disconnected"' });
+const second = new WebSocket(WS_URL);
+await readUntil(second, (f) => f.type === "terminal_restored");
+second.close();
+await client.shell.cleanupSession("demo-1");
 ```
 
 </Tab>
 </Tabs>
 
-## Messages
-
-```json
-{"type":"ready","session_id":"…","transport":"json","backend":"tmux","resumed":false}
-{"type":"input","data":"ls\n"}
-{"type":"resize","cols":120,"rows":40}
-{"type":"ping","timestamp":<t>}
-{"type":"output","data":"…"}
-{"type":"restore_output","data":"…"}
-{"type":"pong","timestamp":<t>}
-{"type":"error","data":"…"}
-```
-
-| Direction | type | Meaning |
-| --- | --- | --- |
-| ← recv | `ready` | First frame after the upgrade |
-| → send | `input` | Keystrokes or command text |
-| → send | `resize` | Resize the PTY |
-| → send | `ping` | Optional keep-alive |
-| ← recv | `output` | Terminal output, ANSI included |
-| ← recv | `restore_output` | Buffered history replayed on reattach |
-| ← recv | `pong` | Reply to a `ping` |
-| ← recv | `error` | Attach or session failed |
-
-Include `\n` in `input` to run a line. Non-JSON text is treated as raw input. `cols` and `rows` may also sit under `data`.
-
-`protocol=binary` switches the data frames only: a binary frame is raw PTY bytes in either direction, and a text frame is still a JSON control message — `ready`, `resize`, `ping`, `pong`.
-
-## A connection without a session
-
-A socket opened without a session id gets one anyway, and the two routes differ in what they say about it:
-
-<ApiV2>
-
-`GET /v2/pty/ws` opens a shell that lives exactly as long as the socket. It is not addressable afterwards, so nothing announces an id — `ready` carries one only because every `ready` does, and the paint of the empty screen follows straight after:
-
-```json
-{"backend":"native","resumed":false,"session_id":"afc14051-206a-4640-82c7-c46119cbaa3b","transport":"json","type":"ready"}
-{"data":"\u001b[H\u001b[2J~ $ ","type":"output"}
-```
-
-</ApiV2>
-
-<ApiV1>
-
-`GET /v1/shell/ws` without `session_id` mints a session that outlives the socket and is reclaimed on idle, so the id is worth having: it arrives in a `session_id` frame ahead of `ready`, before the paint of the empty screen:
-
-```json
-{"data":"a0bcaea7-16fe-4439-8c9f-45516c81a32e","type":"session_id"}
-{"backend":"native","resumed":false,"session_id":"a0bcaea7-16fe-4439-8c9f-45516c81a32e","transport":"json","type":"ready"}
-{"data":"\u001b[H\u001b[2J~ $ ","type":"output"}
-```
-
-</ApiV1>
-
-## Backend and limits
-
-`AIO_SHELL_BACKEND=auto` (default) uses tmux when present, otherwise a native PTY. Sessions survive a daemon restart only under tmux. `native` pins the native PTY.
-
-`cd` and environment changes persist for the life of a session.
-
-| | Default | Variable |
-|---|---|---|
-| Concurrent sessions | 20 | `AIO_SHELL_MAX_SESSIONS` |
-| Idle timeout | 3600 s | `AIO_SHELL_SESSION_TIMEOUT_SECS` |
-
-A session created with an id stays until it is deleted:
-
-<ApiV2>
-
-- `DELETE /v2/pty/sessions/{id}`: deletes the session.
-
-</ApiV2>
-
-<ApiV1>
-
-- `DELETE /v1/shell/sessions/{session_id}`: deletes the session.
-
-</ApiV1>
-
-## Survive a disconnect
-
-`durable=true` keeps the terminal alive while no client holds it and lets the next socket take it over. A WebSocket dropped by a network flap, a proxy timeout, or a client restart no longer kills the command; the reconnect replays the output missed in between, so a TUI such as vim or htop keeps rendering correctly.
-
-Start something slow, drop the socket, reconnect:
-
-![](/architecture/aiod-terminal-reconnect.svg)
-
-<ApiV2>
-
-<Tabs groupId="sdk-lang">
-<Tab label="Python">
-
-```python
-import asyncio, json, websockets
-
-url = f"{WS_BASE_URL}/v2/pty/sessions/{session_id}/ws?durable=true"
-
-async def main():
-    first = await websockets.connect(url)
-    await first.send(json.dumps({
-        "type": "input",
-        "data": "for i in 1 2 3 4 5; do echo tick $i; sleep 1; done\n"}))
-
-    # Two ticks in, the client drops. The loop keeps running.
-    await asyncio.sleep(2.5)
-    await first.close()
-    await asyncio.sleep(3.5)
-
-    async with websockets.connect(url) as second:
-        for _ in range(3):
-            print(await second.recv())
-
-asyncio.run(main())
-sb.delete(f"/v2/pty/sessions/{session_id}")
-```
-
-</Tab>
-<Tab label="TypeScript">
-
-```ts
-import WebSocket from "ws";
-
-const url = `${WS_BASE_URL}/v2/pty/sessions/${session_id}/ws?durable=true`;
-const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
-
-const first = new WebSocket(url);
-first.on("open", () =>
-  first.send(
-    JSON.stringify({
-      type: "input",
-      data: "for i in 1 2 3 4 5; do echo tick $i; sleep 1; done\n",
-    }),
-  ),
-);
-
-// Two ticks in, the client drops. The loop keeps running.
-await wait(2500);
-first.terminate();
-await wait(3500);
-
-let seen = 0;
-const second = new WebSocket(url);
-second.on("message", (raw) => {
-  console.log(raw.toString());
-  if (++seen === 3) second.close();
-});
-await wait(2000);
-await sb.delete(`/v2/pty/sessions/${session_id}`);
-```
-
-</Tab>
-</Tabs>
-
-</ApiV2>
-
-<ApiV1>
-
-<Tabs groupId="sdk-lang">
-<Tab label="Python">
-
-```python
-import asyncio, json, websockets
-
-url = f"{WS_BASE_URL}/v1/shell/ws?session_id={session_id}&durable=true"
-
-async def main():
-    first = await websockets.connect(url)
-    await first.send(json.dumps({
-        "type": "input",
-        "data": "for i in 1 2 3 4 5; do echo tick $i; sleep 1; done\n"}))
-
-    # Two ticks in, the client drops. The loop keeps running.
-    await asyncio.sleep(2.5)
-    await first.close()
-    await asyncio.sleep(3.5)
-
-    async with websockets.connect(url) as second:
-        for _ in range(4):
-            print(await second.recv())
-
-asyncio.run(main())
-client.shell.cleanup_session(session_id)
-```
-
-</Tab>
-<Tab label="TypeScript">
-
-```ts
-import WebSocket from "ws";
-
-const url = `${WS_BASE_URL}/v1/shell/ws?session_id=${session_id}&durable=true`;
-const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
-
-const first = new WebSocket(url);
-first.on("open", () =>
-  first.send(
-    JSON.stringify({
-      type: "input",
-      data: "for i in 1 2 3 4 5; do echo tick $i; sleep 1; done\n",
-    }),
-  ),
-);
-
-// Two ticks in, the client drops. The loop keeps running.
-await wait(2500);
-first.terminate();
-await wait(3500);
-
-let seen = 0;
-const second = new WebSocket(url);
-second.on("message", (raw) => {
-  console.log(raw.toString());
-  if (++seen === 4) second.close();
-});
-await wait(2000);
-await client.shell.cleanupSession(session_id);
-```
-
-</Tab>
-</Tabs>
-
-The reattach ends with one frame more than the reconnect produced: attaching to an id the caller already had makes the daemon nudge the foreground job to repaint, so a full-screen program draws itself again instead of leaving the renderer with a fragment. At a bare prompt the nudge shows up as the reprinted prompt line above.
-
-</ApiV1>
-
-The second socket gets `resumed: true` and a `relay_resumed` frame, then only the output produced while nothing was attached. `restore=true` asks for a bounded snapshot of the whole buffer instead, sized by `replay_bytes` — 10 MiB by default, clamped to 256 KiB…10 MiB. Retained output lives in the daemon's memory. Only the tmux backend keeps the shell process across a daemon restart.
+The second connection replays the `while disconnected` output before `terminal_restored`. Sessions do not survive daemon restarts; see [Interactive Terminal](/daemon/basic/shell) for the full frame protocol (`resize`, `protocol=binary`, and more) and auth.
 
 ## Related
 
-- [Agent Calls the Sandbox](/daemon/examples/agent-call-sandbox) — one-shot commands instead of a live shell
-- [File Operations](/daemon/examples/file-ops) — the file API on the same filesystem
+- [Interactive Terminal](/daemon/basic/shell) — full `/v1/shell/*` REST, WebSocket frames, and limits
+- [Sandbox Integration for Agents](/daemon/examples/agent-call-sandbox) — one-shot `/v1/bash/exec` commands
+- [File Operations](/daemon/examples/file-ops) — `/v1/file/*` on the same shared filesystem

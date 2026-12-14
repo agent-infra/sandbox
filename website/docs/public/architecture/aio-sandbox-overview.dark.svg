@@ -1,0 +1,55 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 380" width="800" height="380" role="img" aria-label="AIO Sandbox: one container behind port 8080, with agent tools, human surfaces and one filesystem"><defs><marker id="a-data" viewBox="0 0 10 8" refX="9" refY="4" markerWidth="10" markerHeight="8" markerUnits="userSpaceOnUse" orient="auto-start-reverse"><path d="M0,0 L10,4 L0,8 z" style="fill:var(--data)"/></marker><marker id="a-ctrl" viewBox="0 0 10 8" refX="9" refY="4" markerWidth="10" markerHeight="8" markerUnits="userSpaceOnUse" orient="auto-start-reverse"><path d="M0,0 L10,4 L0,8 z" style="fill:var(--ctrl)"/></marker><marker id="a-async" viewBox="0 0 10 8" refX="9" refY="4" markerWidth="10" markerHeight="8" markerUnits="userSpaceOnUse" orient="auto-start-reverse"><path d="M0,0 L10,4 L0,8 z" style="fill:var(--async)"/></marker><marker id="a-deny" viewBox="0 0 10 8" refX="9" refY="4" markerWidth="10" markerHeight="8" markerUnits="userSpaceOnUse" orient="auto-start-reverse"><path d="M0,0 L10,4 L0,8 z" style="fill:var(--deny)"/></marker><marker id="a-gray" viewBox="0 0 10 8" refX="9" refY="4" markerWidth="10" markerHeight="8" markerUnits="userSpaceOnUse" orient="auto-start-reverse"><path d="M0,0 L10,4 L0,8 z" style="fill:var(--gray)"/></marker><style>svg{--page:#121212;--panel:#17181a;--panelline:#2b2d31;--grid:#202226;
+--fg:#e8e8ea;--muted:#a0a3aa;--node:#1f2024;--line:#45484f;--tagbg:#17181a;--zebra:#1c1d20;--head:#26282c;--cen:#26282c;
+--cust:#d29922;--deny:#f85149;--data:#3fb950;--ctrl:#4493f8;--async:#ab7df8;--gray:#9ba0a8;
+--databg:#15281b;--ctrlbg:#12233d;--midbg:#251d3b;--custnode:#2e2614;--extbg:#232529;--extline:#63676f;
+--emphbg:#18351f;--zone:#4a4d55;--zonebg:#1b1c1f;--denybg:#2b1618;--denyline:#6b2b2f;
+--shadow:rgba(0,0,0,.35);--onaccent:#121212}
+text{font-family:Inter,"PingFang SC",-apple-system,"Microsoft YaHei",system-ui,sans-serif}
+.mono{font-family:"JetBrains Mono",ui-monospace,SFMono-Regular,Menlo,monospace}
+.region{stroke-width:1.2;stroke-dasharray:6 4}
+.r-zone{fill:var(--zonebg);stroke:var(--zone)}.r-zone2{fill:var(--panel);stroke:var(--zone)}
+.layer{stroke-width:1.1;stroke-dasharray:5 4}
+.rl{font-size:12.5px;font-weight:600;fill:var(--muted)}
+.node rect,.box{fill:var(--node);stroke:var(--line);stroke-width:1.2}
+.box.strong{stroke:var(--fg);stroke-width:1.3}
+.node rect{filter:drop-shadow(0 1px 1.5px var(--shadow))}
+.c-data rect{fill:var(--databg);stroke:var(--data)}.c-ctrl rect{fill:var(--ctrlbg);stroke:var(--ctrl)}
+.c-mid rect{fill:var(--midbg);stroke:var(--async)}.c-cust rect{fill:var(--custnode);stroke:var(--cust)}
+.c-ext rect{fill:var(--extbg);stroke:var(--extline)}.c-red rect{fill:var(--denybg);stroke:var(--deny)}
+.node.emph rect{fill:var(--emphbg);stroke-width:2}
+.nt{font-size:13.5px;font-weight:600;fill:var(--fg)}
+.ns{font-size:11.5px;fill:var(--muted)}
+.cust-t{fill:var(--cust)}
+.nic rect{fill:var(--head);stroke:var(--muted);stroke-width:1.2}
+.nic text{font-size:12px;font-weight:600;fill:var(--fg)}
+.chip rect{fill:var(--node);stroke:var(--line);stroke-width:1.1}
+.chip text{font-size:12.5px;font-weight:600;fill:var(--fg)}
+.frame{fill:none;stroke-width:1.4;stroke-dasharray:4 3}
+.f-sg{stroke:var(--deny)}.f-csg{stroke:var(--cust)}.f-data{stroke:var(--data)}.f-ctrl{stroke:var(--ctrl)}.f-gray{stroke:var(--zone)}
+.fl{font-size:11.5px;font-weight:600}.fl-sg{fill:var(--deny)}.fl-csg{fill:var(--cust)}.fl-data{fill:var(--data)}.fl-ctrl{fill:var(--ctrl)}.fl-gray{fill:var(--muted)}
+.edge{fill:none;stroke-width:1.7;stroke-linejoin:round}
+.e-data{stroke:var(--data)}.e-ctrl{stroke:var(--ctrl)}.e-async{stroke:var(--async);stroke-dasharray:6 4}
+.e-deny{stroke:var(--deny);stroke-dasharray:5 4}.e-gray{stroke:var(--gray)}.e-graydash{stroke:var(--gray);stroke-dasharray:6 4}.e-datadash{stroke:var(--data);stroke-dasharray:6 4}.e-ctrldash{stroke:var(--ctrl);stroke-dasharray:6 4}
+.tag rect{fill:var(--tagbg)}
+.tag text{font-size:11.5px;font-weight:500}
+.t-data{fill:var(--data)}.t-ctrl{fill:var(--ctrl)}.t-async{fill:var(--async)}.t-deny{fill:var(--deny)}.t-gray{fill:var(--muted)}
+.x{stroke:var(--deny);stroke-width:2.6;stroke-linecap:round}
+.d-ctrl{fill:var(--ctrl)}.d-gray{fill:var(--gray)}.d-async{fill:var(--async)}.d-data{fill:var(--data)}
+.cen rect{fill:var(--cen);stroke:var(--gray);stroke-width:1.1}
+.cen text{font-size:12px;font-weight:700;fill:var(--gray)}
+.bdg text{font-size:11.5px;font-weight:700;fill:var(--onaccent)}
+.bd-allow{fill:var(--data)}.bd-deny{fill:var(--deny)}.bd-num{fill:var(--fg)}.bd-num~text{fill:var(--panel)}
+.node.new rect{stroke-dasharray:5 4}
+.lg text{font-size:12px;fill:var(--muted)}
+.cap{font-size:12.5px;font-weight:700;fill:var(--muted)}
+.rowtxt{font-size:12px;fill:var(--fg)}
+.cidr rect{fill:var(--denybg);stroke:var(--denyline);stroke-width:1}.cidr text{font-size:10.5px;fill:var(--fg)}
+.lbl{font-size:11.5px;font-weight:600;fill:var(--muted)}
+.tb-head{fill:var(--head)}
+.tb-title{font-size:13px;font-weight:700;fill:var(--fg)}
+.tb-th{font-size:11.5px;font-weight:600;fill:var(--muted)}
+.tb-td{font-size:12px;fill:var(--fg)}.tb-td.sm{font-size:11px}
+.tb-zebra{fill:var(--zebra)}
+.tb-rule{stroke:var(--line);stroke-width:1}
+.allow{fill:var(--data);font-weight:700}.deny{fill:var(--deny);font-weight:700}
+</style></defs><rect x="0.5" y="0.5" width="799" height="379" rx="12" style="fill:var(--panel);stroke:var(--panelline)"/><rect x="190" y="20" width="590" height="340" rx="14" style="fill:var(--panel)"/><rect class="region r-zone" x="190" y="20" width="590" height="340" rx="14"/><text class="rl" x="226" y="42" text-anchor="start">AIO Sandbox</text><g class="nic"><rect x="168.0" y="55.0" width="44" height="270" rx="7"/></g><text x="190" y="186" text-anchor="middle" style="font-size:11.5px;font-weight:600;fill:var(--fg)">nginx</text><text x="190" y="202" text-anchor="middle" style="font-size:11.5px;font-weight:600;fill:var(--fg)">:8080</text><g class="node c-cust"><rect x="20" y="74" width="130" height="60" rx="10"/><text class="nt" x="85.0" y="101.0" text-anchor="middle">Agent</text><text class="ns" x="85.0" y="118.0" text-anchor="middle">REST · SDK · MCP</text></g><g class="node c-cust"><rect x="20" y="200" width="130" height="60" rx="10"/><text class="nt" x="85.0" y="227.0" text-anchor="middle">Person</text><text class="ns" x="85.0" y="244.0" text-anchor="middle">browser tab</text></g><rect x="250" y="50" width="510" height="112" rx="14" style="fill:var(--panel)"/><rect class="region r-zone2" x="250" y="50" width="510" height="112" rx="14"/><text class="rl" x="264" y="72" text-anchor="start">agent tools</text><g class="node c-data emph"><rect x="266" y="82" width="200" height="64" rx="10"/><text class="nt" x="366.0" y="111.0" text-anchor="middle">aio daemon</text><text class="ns" x="366.0" y="128.0" text-anchor="middle">shell · files · code · MCP</text></g><g class="node c-mid"><rect x="482" y="82" width="262" height="64" rx="10"/><text class="nt" x="613.0" y="111.0" text-anchor="middle">Chromium</text><text class="ns" x="613.0" y="128.0" text-anchor="middle">CDP gateway · browser-tools</text></g><rect x="250" y="180" width="510" height="100" rx="14" style="fill:var(--panel)"/><rect class="region r-zone2" x="250" y="180" width="510" height="100" rx="14"/><text class="rl" x="264" y="202" text-anchor="start">human surfaces</text><g class="node c-ext"><rect x="266" y="212" width="152" height="52" rx="10"/><text class="nt" x="342.0" y="235.0" text-anchor="middle">VNC</text><text class="ns" x="342.0" y="252.0" text-anchor="middle">/vnc</text></g><g class="node c-ext"><rect x="428" y="212" width="152" height="52" rx="10"/><text class="nt" x="504.0" y="235.0" text-anchor="middle">code-server</text><text class="ns" x="504.0" y="252.0" text-anchor="middle">/code-server/</text></g><g class="node c-ext"><rect x="590" y="212" width="154" height="52" rx="10"/><text class="nt" x="667.0" y="235.0" text-anchor="middle">preview proxy</text><text class="ns" x="667.0" y="252.0" text-anchor="middle">/proxy/{port}</text></g><g class="node"><rect x="250" y="298" width="510" height="44" rx="10"/><text class="nt" x="505.0" y="325.0" text-anchor="middle">one filesystem</text></g><path class="edge e-data" d="M150,104 L250,104" marker-end="url(#a-data)"/><path class="edge e-ctrl" d="M150,230 L250,230" marker-end="url(#a-ctrl)"/></svg>
