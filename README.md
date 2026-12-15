@@ -68,7 +68,9 @@ Once running, access the environment at:
 
 ## 🎯 What is AIO Sandbox?
 
-AIO Sandbox is an **all-in-one** agent sandbox environment that combines Browser, Shell, File, MCP operations, and VSCode Server in a single Docker container. Built on cloud-native lightweight sandbox technology, it provides a unified, secure execution environment for AI agents and developers.
+A **sandbox** is an isolated environment where programs run with limited access to the host system.
+
+AIO Sandbox brings a browser, a shell, file APIs, MCP servers, and VSCode Server together in one Docker container. These tools share a filesystem, so an AI agent can download a CSV file in the browser and analyze it in the shell.
 
 <p align="center">
   <img src="website/docs/public/images/aio-sandbox.png" alt="AIO Sandbox Architecture" width="600"/>
