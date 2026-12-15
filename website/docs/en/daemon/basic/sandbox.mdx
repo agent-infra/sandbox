@@ -35,9 +35,9 @@ Example response on Linux (excerpt):
     - `system`: host context including `os`, `os_version`, `arch`, `user`, `timezone`, and `occupied_ports` (listening ports on Linux); includes `sandbox_user` when an image pre-configures an unprivileged account.
     - `runtime`: detected `python` and `nodejs` interpreters (`ver`, `bin`, `alias`).
     - `utils`: CLI utilities found on `PATH`, grouped by category.
-- `GET /v1/capabilities` — Latest capability probe results (pass `?refresh=true` to re-probe)
-  - `files`: availability flags for file read, write, edit, search, and watch operations.
-  - `exec` / `bins`: command and PTY flags (`bash`, `shell`, `pty`, plus `powershell` on Windows) and resolved binary paths.
+- `GET /v1/capabilities` — Latest capability probe results; after installing Python or Node.js at runtime, call `GET /v1/capabilities?refresh=true` to re-probe previously missing interpreters without restarting `aiod`
+  - `files`: availability flags for file read, write, edit, search, watch, and Unix directory `tree` operations.
+  - `exec` / `bins`: command and PTY flags (`bash`, `shell`, `pty`, Unix `argv` and `command_lookup`, or `powershell` on Windows) and resolved binary paths.
   - `code_interpreter`: code execution status (`status`, `kinds`, `default_python`, `default_node`, `python_kernels`).
   - `browser`: browser and CDP status (`status`, `cdp`, `cdp_endpoint`).
   - `computer`: desktop automation status (`status`, `display`, `actions`, `resolution`).

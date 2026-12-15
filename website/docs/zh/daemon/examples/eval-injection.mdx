@@ -1,0 +1,62 @@
+# 评测容器注入
+
+评测、强化学习与基准任务往往自带依赖固定、不便重建的镜像。把纯静态的 `aiod` 二进制只读挂入任务镜像并接管入口，评测运行器即可通过 HTTP 驱动容器，不再依赖 `docker exec` 与 `docker cp`。
+
+需要 Unix 上的 `exec` 与 `files`（见 [示例准备](/zh/daemon/examples#示例准备)）。
+
+## 启动任务容器
+
+选用与镜像架构一致的 Linux 静态二进制：
+
+```bash
+docker run -d --name eval-task -p 8091:8091 \
+  -v "$PWD/aiod:/opt/aio/aiod:ro" \
+  --entrypoint /opt/aio/aiod \
+  <task-image> start --host 0.0.0.0 --port 8091
+```
+
+`aiod` 会替换镜像原有入口，任务所需的服务通过 `/v1/bash/exec` 启动。
+
+> [!NOTE]
+> 使用 `--read-only` 或非 root `--user` 时，需要为 daemon 提供私有可写运行目录，例如 `--tmpfs /run/aiod:rw,mode=0700,uid=<uid>,gid=<gid> -e AIO_RUNTIME_DIR=/run/aiod`。任务的工作目录与日志目录也要提前准备为可写，例如通过 `--tmpfs` 或数据卷。
+
+## 运行器操作映射
+
+| 运行器操作 | `aiod` 接口 |
+| --- | --- |
+| 执行命令与判分 | `POST /v1/bash/exec`。`"shell": "none"` 按绝对路径直接执行程序，`args` 原样传入，不经过 shell；`hard_timeout` 会终止命令及其后代进程；长任务传 `async_mode: true`，再凭 `command_id` 调用 `/v1/bash/output` 与 `/v1/bash/kill` |
+| 注入测试脚本 | `POST /v1/file/upload`，以 multipart 字段传入 `path` 与 `mode=0755`，无需再执行 `chmod` |
+| 同步目录 | `GET` 与 `PUT /v1/file/tree` 在权限为 `0700` 的 `AIO_FILE_TREE_ROOT` 内传输无压缩 USTAR 归档，`PUT` 只能新建目录；目录含软链接或需合并到已有目录时，改用 `tar` 加单文件接口 |
+| 检查环境 | `GET /v1/capabilities`；运行期安装 Python 或 Node.js 后，加 `?refresh=true` 重新探测 |
+
+同步命令会在连接断开时终止，`async_mode: true` 的命令会继续运行。
+
+## 最小闭环
+
+检查 daemon、上传可执行脚本、在硬超时内不经 shell 执行，然后下载结果：
+
+```bash
+BASE_URL=http://127.0.0.1:8091
+curl -fsS "$BASE_URL/health"
+curl -fsS "$BASE_URL/v1/capabilities" | jq -e '.data.exec.argv == true'
+
+curl -fsS -F "file=@run_tests.sh" -F "path=/tmp/eval/run_tests.sh" -F "mode=0755" \
+  "$BASE_URL/v1/file/upload" | jq -e '.success'
+
+curl -fsS -X POST "$BASE_URL/v1/bash/exec" -H "Content-Type: application/json" -d '{
+  "command": "/tmp/eval/run_tests.sh", "shell": "none",
+  "args": ["--out", "/tmp/eval/result.json"],
+  "exec_dir": "/tmp/eval", "hard_timeout": 600
+}' | jq '{status: .data.status, exit_code: .data.exit_code}'
+# {"status": "completed", "exit_code": 0}
+
+curl -fsS "$BASE_URL/v1/file/download?path=/tmp/eval/result.json" -o result.json
+```
+
+`hard_timeout` 终止运行时，`status` 为 `timed_out`。启用 `AIO_API_KEY` 时，每个请求都需附带 `-H "x-api-key: <key>"`。
+
+## 相关文档
+
+- [命令执行](/zh/daemon/basic/bash)：会话、异步命令与超时
+- [文件操作](/zh/daemon/basic/file)：上传、下载与目录传输
+- [部署指南](/zh/daemon/ops/deployment)：运行账户、运行目录与鉴权

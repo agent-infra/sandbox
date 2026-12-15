@@ -71,12 +71,14 @@ curl -N -X POST "$BASE_URL/v1/bash/exec" \
 | Route | Purpose | Notes |
 | --- | --- | --- |
 | `POST /v1/bash/exec` | Run a command | JSON or NDJSON response |
-| `POST /v1/bash/output` | Read output incrementally | `session_id` required, `command_id` optional |
+| `POST /v1/bash/output` | Read output incrementally | Pass `session_id` (optional `command_id`), or `command_id` alone on Unix |
 | `POST /v1/bash/write` | Write to stdin | `input` sent verbatim with no trailing newline |
-| `POST /v1/bash/kill` | Signal a running command | Default `SIGTERM` (`SIGKILL`, `SIGINT`); pass `command_id` if concurrent |
+| `POST /v1/bash/kill` | Signal a running command | Default `SIGTERM` (`SIGKILL`, `SIGINT`); pass `session_id` or `command_id` |
 | `POST /v1/bash/sessions/create` | Create a session | Accepts `session_id`, `exec_dir`, `user`, `snapshot_path` |
 | `GET /v1/bash/sessions` | List live sessions | Current directory, command count, last use |
 | `POST /v1/bash/sessions/{session_id}/close` | Close a session | Stops its commands (`SIGTERM` then `SIGKILL`) |
+
+On Unix, `POST /v1/bash/output` and `POST /v1/bash/kill` accept `command_id` without `session_id` (returning both IDs in `data`); `POST /v1/bash/write` still requires `session_id`.
 
 ## Sessions
 
@@ -225,6 +227,20 @@ Linux only. `user` selects the account that runs the process; files use a separa
 ## Shell discovery
 
 Tries a valid `AIO_BASH_BIN`, then `/bin/bash`, `/usr/bin/bash`, `/bin/sh`, and `/usr/bin/sh`, followed by `bash` and `sh` on `PATH`; if none is available, requests return 503.
+
+## Direct execution
+
+To launch an executable without a shell, pass `"shell": "none"`, an absolute `command` path, and an optional `args` array:
+
+```bash
+curl -X POST "$BASE_URL/v1/bash/exec" \
+  -H "Content-Type: application/json" \
+  -d '{"shell": "none", "command": "/usr/bin/env", "args": ["python3", "-V"]}'
+```
+
+- Unix only (check `exec.argv` via `/v1/capabilities`); no `PATH` lookup, shell expansion, or `/bin/sh` fallback.
+- `args` applies only with `"shell": "none"` (max 4,096 args; 128 KiB for args plus env).
+- Pre-launch failures return structured HTTP errors with `EXEC_*` codes (`400`/`403`/`404`/`413`/`500`/`503`).
 
 ## Error handling
 

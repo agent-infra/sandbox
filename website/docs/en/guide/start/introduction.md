@@ -11,7 +11,7 @@ Most sandboxes are **single-purpose** (browser, code, or shell), making file sha
 
 ![](/images/aio-sandbox.png)
 
-AIO Sandbox is an **all-in-one** agent sandbox environment that combines Browser, Shell, File, MCP operations, and VSCode Server in a single Docker container. Built on Cloud-native lightweight sandbox technology, it provides a unified sandbox environment for AI agents and developers.
+AIO Sandbox is an **all-in-one** agent sandbox environment that combines Browser, Shell, File, MCP operations, and optional VSCode Server in a single Docker container. Built on Cloud-native lightweight sandbox technology, it provides a unified sandbox environment for AI agents and developers.
 
 ![](/images/aio-index.png)
 
@@ -27,25 +27,25 @@ Because all components run in the same container, files downloaded in the browse
 
 ### Multi-Interface Access
 - **VNC**: Visual browser interaction at `/vnc/index.html`
-- **Code Server**: Full VSCode experience at `/code-server/`
+- **Code Server**: Full VSCode experience at `/code-server/` (disabled by default in current images; set `DISABLE_CODE_SERVER=false` to enable)
 - **Terminal**: WebSocket terminal at `/v1/shell/ws`
 - **Bash**: Pipe-based command execution at `/v1/bash/*`
 - **Code Runtimes**: Python and JavaScript execution through `/v1/code/*`, `/v1/jupyter/*`, and `/v1/nodejs/*`
-- **MCP Hub**: Aggregated services at `/mcp`
+- **MCP Hub**: Built-in tools and optional upstreams at `POST /mcp`; call `tools/list` to see the available tools
 
 ### MCP Integration
-APIs and MCP servers support mutual invocation, enabling seamless communication between different service layers and enhanced interoperability:
+APIs and MCP servers support mutual invocation, enabling seamless communication between different service layers and enhanced interoperability. Call `tools/list` at `POST /mcp` to see the available tools:
 - Browser automation
 - File system operations
 - Terminal interactions
 - Code execution
 - Skills
-- Document processing (Markitdown)
+- Document processing (Markitdown; not built into current images, requires a configured upstream)
 
 ### Development Preview
 Built-in proxy endpoints for testing applications:
 - **Wildcard Domain Access**: `${port}-${domain}` for wildcard domain routing
-- **Subpath Access**:
+- **Subpath Access** (requires `DISABLE_CODE_SERVER=false` in current images):
   - `/proxy/{port}/` for backend services
   - `/absproxy/{port}/` for frontend applications
 
@@ -78,6 +78,6 @@ Great for scenarios requiring:
 
 ## Getting Started
 
-Ready to dive in? Check out our [Quick Start guide](/guide/start/quick-start) to get your AIO Sandbox running in minutes.
+For a new deployment, follow the [aiod Quick Start](/daemon/start/quick-start). For a browser or desktop, use a [prebuilt image](/daemon/start/quick-start#prebuilt-images). For an existing Python 1.x deployment, see the [historical image Quick Start](/guide/start/quick-start) or [Migration Guide](/daemon/start/migration).
 
 For detailed information about specific components, explore the guides in the sidebar navigation. If you plan to deploy on a cloud host or Kubernetes, see [Cloud Deployment](/guide/start/cloud-deployment). If you are deciding where your agent should run, see [Agent Call Sandbox vs In Sandbox](/guide/start/agent-sandbox).

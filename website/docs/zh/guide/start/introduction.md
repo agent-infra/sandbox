@@ -11,7 +11,7 @@
 
 ![](/images/aio-sandbox.png)
 
-AIO Sandbox 是一个**一体化**的 Agent 沙盒环境，在单个 Docker 容器中结合了浏览器、Shell、文件、MCP 操作和 VSCode Server。基于云原生轻量级沙盒技术构建，它为 AI Agent 和开发者提供了统一的沙盒环境。
+AIO Sandbox 是一个**一体化**的 Agent 沙盒环境，在单个 Docker 容器中结合了浏览器、Shell、文件、MCP 操作和可选的 VSCode Server。基于云原生轻量级沙盒技术构建，它为 AI Agent 和开发者提供了统一的沙盒环境。
 
 ![](/images/aio-index.png)
 
@@ -27,25 +27,25 @@ AIO Sandbox 是一个**一体化**的 Agent 沙盒环境，在单个 Docker 容�
 
 ### 多接口访问
 - **VNC**：`/vnc/index.html` 处的可视化浏览器交互
-- **Code Server**：`/code-server/` 处的完整 VSCode 体验
+- **Code Server**：`/code-server/` 处的完整 VSCode 体验（当前镜像默认关闭，需设置 `DISABLE_CODE_SERVER=false` 启用）
 - **Terminal**：`/v1/shell/ws` 处的 WebSocket 终端
 - **Bash**：`/v1/bash/*` 处的 pipe 模式命令执行
 - **代码运行时**：通过 `/v1/code/*`、`/v1/jupyter/*` 和 `/v1/nodejs/*` 执行 Python 与 JavaScript
-- **MCP Hub**：`/mcp` 处的聚合服务
+- **MCP Hub**：通过 `POST /mcp` 访问内置工具与可选上游服务，调用 `tools/list` 查看实际可用工具
 
 ### MCP 集成
-API 和 MCP 服务器支持相互调用，实现不同服务层之间的无缝通信和增强的互操作性：
+API 和 MCP 服务器支持相互调用，实现不同服务层之间的无缝通信和增强的互操作性。通过 `POST /mcp` 调用 `tools/list` 查看实际可用工具：
 - 浏览器自动化
 - 文件系统操作
 - 终端交互
 - 代码执行
 - Skills
-- 文档处理（Markitdown）
+- 文档处理（Markitdown，当前镜像非内置，需另配上游服务）
 
 ### 开发预览
 用于测试应用程序的内置代理端点：
 - **通配符域访问**：`${port}-${domain}` 用于通配符域路由
-- **子路径访问**：
+- **子路径访问**（当前镜像需设置 `DISABLE_CODE_SERVER=false` 启用）：
   - `/proxy/{port}/` 用于后端服务
   - `/absproxy/{port}/` 用于前端应用程序
 
@@ -78,6 +78,6 @@ API 和 MCP 服务器支持相互调用，实现不同服务层之间的无缝�
 
 ## 开始使用
 
-准备好开始了吗？查看我们的[快速开始指南](/zh/guide/start/quick-start)，几分钟内即可运行您的 AIO Sandbox。
+新部署请按 [aiod 快速开始](/zh/daemon/start/quick-start) 安装。需要浏览器或桌面时，见 [预构建镜像](/zh/daemon/start/quick-start#预构建镜像)。已有 Python 1.x 部署可查阅 [历史镜像快速开始](/zh/guide/start/quick-start) 或 [迁移指南](/zh/daemon/start/migration)。
 
-有关特定组件的详细信息，请探索侧边栏导航中的指南。如果你计划部署到云主机或 Kubernetes，请阅读[云上部署](/zh/guide/start/cloud-deployment)。如果你正在选择 Agent 应该运行在沙盒外还是沙盒内，请阅读 [Agent Call Sandbox vs In Sandbox](/zh/guide/start/agent-sandbox)。
+有关特定组件的详细信息，请探索侧边栏导航中的指南。如果你计划部署到云主机或 Kubernetes，请阅读 [云上部署](/zh/guide/start/cloud-deployment)。如果你正在选择 Agent 应该运行在沙盒外还是沙盒内，请阅读 [Agent Call Sandbox vs In Sandbox](/zh/guide/start/agent-sandbox)。

@@ -80,8 +80,16 @@ curl -X POST "$BASE_URL/v1/file/write" \
 | `GET /v1/file/download` | 流式下载单文件 | 返回原始字节流，非 JSON 信封 |
 | `HEAD /v1/file/download` | 获取响应头 | 返回大小与校验头，无响应体 |
 
-- 上传表单字段：`file` 必填；`path` 为目标路径（表单字段而非 URL query，Unix 默认 `/tmp/<filename>`）；`mode` 为可选八进制权限（`0000`–`0777`，接受 `"755"`、`"0755"`、`"0o755"`）。
+- 上传表单字段：`file` 必填；目标路径 `path`（Unix 默认 `/tmp/<filename>`）与可选权限 `mode`（八进制 `0000`–`0777`，如 `"0755"`、`"755"`、`"0o755"`，拒绝超出 `0777` 的特殊权限位）必须放在 `multipart/form-data` 表单字段中，`POST /v1/file/upload?path=...` 将返回 `400`。
 - 下载支持 `Range`（206）、`ETag` 与 `Last-Modified`；传 `change_policy=abort` 时，文件在发送前变更返回 409，发送途中变更则中断传输。
+
+### 目录传输（Unix）
+
+`GET /v1/file/tree?path=<abs_path>` 与 `PUT /v1/file/tree?path=<abs_path>`（`Content-Type: application/x-tar`）支持以无压缩 USTAR `.tar` 流式下载或创建目录：
+
+- 默认关闭（返回 `503`）。启用需预设 `AIO_FILE_TREE_ROOT` 为归 daemon 有效 UID 所有、权限严格为 `0700` 的已存在绝对目录（不能为 `/`，且 `AIO_DEFAULT_USER` 未设置或与 daemon 的 UID/GID 一致；可通过 `GET /v1/capabilities` 的 `files.tree` 确认）。
+- `path` 须为 `AIO_FILE_TREE_ROOT` 内部的严格子路径。`PUT` 仅原子创建新目录（成功返回 `201`，目标已存在返回 `409`）。
+- 仅允许普通文件与目录，拒绝符号链接、特殊文件、PAX/GNU 扩展头与跨挂载点访问（返回 `400` 或 `403`）。
 
 ## 文件监听
 

@@ -11,6 +11,11 @@
   },
   {
     "type": "file",
+    "name": "eval-injection",
+    "label": "Eval Container Injection"
+  },
+  {
+    "type": "file",
     "name": "browser-cdp",
     "label": "CDP Connections"
   },

@@ -71,12 +71,14 @@ curl -N -X POST "$BASE_URL/v1/bash/exec" \
 | 路由 | 用途 | 说明 |
 | --- | --- | --- |
 | `POST /v1/bash/exec` | 执行命令 | 支持 JSON 与 NDJSON 响应 |
-| `POST /v1/bash/output` | 增量读取输出 | 必传 `session_id`，`command_id` 可选 |
+| `POST /v1/bash/output` | 增量读取输出 | 传 `session_id`（`command_id` 可选），Unix 下也可仅传 `command_id` |
 | `POST /v1/bash/write` | 写入 stdin | `input` 原样送达，不补换行 |
-| `POST /v1/bash/kill` | 发送信号 | 默认 `SIGTERM`（可选 `SIGKILL`、`SIGINT`）；并行时传 `command_id` |
+| `POST /v1/bash/kill` | 发送信号 | 默认 `SIGTERM`（可选 `SIGKILL`、`SIGINT`）；传 `session_id` 或 `command_id` |
 | `POST /v1/bash/sessions/create` | 创建会话 | 支持 `session_id`、`exec_dir`、`user`、`snapshot_path` |
 | `GET /v1/bash/sessions` | 列出存活会话 | 返回当前目录、命令数、最近使用时间 |
 | `POST /v1/bash/sessions/{session_id}/close` | 关闭会话 | 先 `SIGTERM` 后 `SIGKILL` 结束会话内命令 |
+
+Unix 下，`POST /v1/bash/output` 与 `POST /v1/bash/kill` 可仅传 `command_id`（响应同时返回 `session_id` 和 `command_id`）；`POST /v1/bash/write` 仍需传入 `session_id`。
 
 ## 会话
 
@@ -225,6 +227,20 @@ await client.bash.write({ session_id, input: "exit()\n" });
 ## Shell 查找
 
 依次使用有效的 `AIO_BASH_BIN`、`/bin/bash`、`/usr/bin/bash`、`/bin/sh`、`/usr/bin/sh`，最后从 `PATH` 查找 `bash`、`sh`；均不可用时返回 503。
+
+## 直接执行
+
+不经 shell 直接启动可执行文件时，传入 `"shell": "none"`、绝对路径 `command` 与可选 `args` 数组：
+
+```bash
+curl -X POST "$BASE_URL/v1/bash/exec" \
+  -H "Content-Type: application/json" \
+  -d '{"shell": "none", "command": "/usr/bin/env", "args": ["python3", "-V"]}'
+```
+
+- 仅支持 Unix（可用 `/v1/capabilities` 的 `exec.argv` 确认）；不做 `PATH` 查找、shell 展开或 `/bin/sh` 回退。
+- `args` 仅在 `"shell": "none"` 下生效，最多 4,096 个参数，参数与环境变量合计不超过 128 KiB。
+- 启动前失败直接返回对应 HTTP 状态码与 `EXEC_*` 错误码（`400`/`403`/`404`/`413`/`500`/`503`）。
 
 ## 错误处理
 

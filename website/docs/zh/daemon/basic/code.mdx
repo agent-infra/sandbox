@@ -4,7 +4,7 @@ import { Tab, Tabs } from '@theme';
 
 ![Python 和 JavaScript 的执行方式](/architecture/aiod-code-backends.svg)
 
-运行要求：原生执行依赖 `PATH` 中的 `python3` 或 `node`；使用 Jupyter 后端另需 `ipykernel` 或 `AIO_JUPYTER_ENDPOINT`。
+运行要求：原生执行依赖 `PATH` 中的 `python3` 或 `node`；使用 Jupyter 后端另需 `ipykernel` 或 `AIO_JUPYTER_ENDPOINT`。在运行中安装 Python 或 Node.js 后，调用 `GET /v1/capabilities?refresh=true` 即可重新探测之前缺失的解释器，无需重启 `aiod`。
 
 ## 执行代码
 

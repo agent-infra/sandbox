@@ -1,0 +1,62 @@
+# Eval Container Injection
+
+Evaluation, RL, and benchmark tasks often ship images with fixed dependencies that are hard to rebuild. Mount the static `aiod` binary read-only into the task image and start it as the entrypoint; the runner then drives the container over HTTP instead of `docker exec` and `docker cp`.
+
+Requires `exec` and `files` on Unix (see [Setup](/daemon/examples#setup)).
+
+## Start the task container
+
+Use the static Linux binary that matches the image's architecture:
+
+```bash
+docker run -d --name eval-task -p 8091:8091 \
+  -v "$PWD/aiod:/opt/aio/aiod:ro" \
+  --entrypoint /opt/aio/aiod \
+  <task-image> start --host 0.0.0.0 --port 8091
+```
+
+`aiod` replaces the image's entrypoint. Start any services the task needs through `/v1/bash/exec`.
+
+> [!NOTE]
+> With `--read-only` or a non-root `--user`, give the daemon a private writable runtime directory, such as `--tmpfs /run/aiod:rw,mode=0700,uid=<uid>,gid=<gid> -e AIO_RUNTIME_DIR=/run/aiod`. Create writable directories for the task's working files and logs in advance, for example with `--tmpfs` or a volume.
+
+## Runner operations
+
+| Runner operation | `aiod` route |
+| --- | --- |
+| Run commands and the grader | `POST /v1/bash/exec`. `"shell": "none"` runs an absolute program path with literal `args` and no shell. `hard_timeout` stops the command and its descendants. For long jobs, send `async_mode: true` and follow the `command_id` with `/v1/bash/output` and `/v1/bash/kill` |
+| Copy in a test script | `POST /v1/file/upload` with multipart `path` and `mode=0755`, so no separate `chmod` is needed |
+| Copy a directory | `GET` and `PUT /v1/file/tree` move an uncompressed USTAR archive inside a `0700` `AIO_FILE_TREE_ROOT`, and `PUT` only creates new directories. For symlinks or merging into an existing directory, use `tar` with the single-file routes |
+| Check the environment | `GET /v1/capabilities`. After installing Python or Node.js at runtime, add `?refresh=true` |
+
+A synchronous command stops when its connection closes. An `async_mode: true` command keeps running.
+
+## Minimal loop
+
+Check the daemon, upload an executable script, run it without a shell under a hard timeout, and download the result:
+
+```bash
+BASE_URL=http://127.0.0.1:8091
+curl -fsS "$BASE_URL/health"
+curl -fsS "$BASE_URL/v1/capabilities" | jq -e '.data.exec.argv == true'
+
+curl -fsS -F "file=@run_tests.sh" -F "path=/tmp/eval/run_tests.sh" -F "mode=0755" \
+  "$BASE_URL/v1/file/upload" | jq -e '.success'
+
+curl -fsS -X POST "$BASE_URL/v1/bash/exec" -H "Content-Type: application/json" -d '{
+  "command": "/tmp/eval/run_tests.sh", "shell": "none",
+  "args": ["--out", "/tmp/eval/result.json"],
+  "exec_dir": "/tmp/eval", "hard_timeout": 600
+}' | jq '{status: .data.status, exit_code: .data.exit_code}'
+# {"status": "completed", "exit_code": 0}
+
+curl -fsS "$BASE_URL/v1/file/download?path=/tmp/eval/result.json" -o result.json
+```
+
+`status` is `timed_out` when `hard_timeout` stops the run. When `AIO_API_KEY` is set, add `-H "x-api-key: <key>"` to each request.
+
+## Related
+
+- [Command Execution](/daemon/basic/bash) — sessions, asynchronous commands, and timeouts
+- [File Operations](/daemon/basic/file) — uploads, downloads, and directory transfer
+- [Deployment Guide](/daemon/ops/deployment) — users, runtime directories, and authentication

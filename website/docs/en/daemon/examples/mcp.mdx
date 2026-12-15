@@ -125,7 +125,7 @@ An example dispatched `tools/call` `result` (carrying `content` and `isError`, s
 ```
 
 > [!NOTE]
-> Without `new_session`, `sandbox_execute_bash` reuses one shared session and carries forward an explicit `cwd`; `cd` and `export` inside a command do not persist to the next call, so pass `cwd` explicitly to change directories.
+> Without `new_session`, `sandbox_execute_bash` reuses one shared session and carries forward an explicit `cwd`; `cd` and `export` inside a command do not persist to the next call, so pass `cwd` explicitly to change directories. Each response includes `session_id`, `command_id`, and the command's launch `cwd`; if the wait `timeout` (default 30 s) expires while the command is still running (`status: "running"`), poll `POST /v1/bash/output` or stop it via `POST /v1/bash/kill` with `command_id` instead of re-running the command.
 
 ## Error handling
 

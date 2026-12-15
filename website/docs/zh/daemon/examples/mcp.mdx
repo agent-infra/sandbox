@@ -125,7 +125,7 @@ curl -fsS -X POST "$BASE_URL/mcp" -H "Content-Type: application/json" \
 ```
 
 > [!NOTE]
-> 未传 `new_session` 时，`sandbox_execute_bash` 复用共享会话并沿用显式传入的 `cwd`；命令内执行的 `cd` 与 `export` 不延续到下次调用，切换目录需显式传 `cwd`。
+> 未传 `new_session` 时，`sandbox_execute_bash` 复用共享会话并沿用显式传入的 `cwd`；命令内执行的 `cd` 与 `export` 不延续到下次调用，切换目录需显式传 `cwd`。每次响应均返回 `session_id`、`command_id` 与本次命令的启动目录 `cwd`；等待超时（`timeout` 默认 30 秒）后若命令仍在运行（`status: "running"`），请凭 `command_id` 调用 REST `POST /v1/bash/output` 或 `POST /v1/bash/kill` 继续追踪或终止，避免重复执行。
 
 ## 错误处理
 
