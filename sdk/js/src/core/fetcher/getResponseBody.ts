@@ -6,7 +6,12 @@ export async function getResponseBody(response: Response, responseType?: string)
     if (!isResponseWithBody(response)) {
         return undefined;
     }
-    switch (responseType) {
+    let bodyType = responseType;
+    if (bodyType === "json-or-sse") {
+        const mediaType = response.headers.get("content-type")?.split(";", 1)[0].trim().toLowerCase();
+        bodyType = mediaType === "text/event-stream" ? "sse" : "json";
+    }
+    switch (bodyType) {
         case "binary-response":
             return getBinaryResponse(response);
         case "blob":

@@ -9,6 +9,11 @@ export declare namespace Shell {
     export interface Options extends BaseClientOptions {}
 
     export interface RequestOptions extends BaseRequestOptions {}
+
+    export interface ViewResult extends Sandbox.ResponseShellViewResult {
+        /** Raw SSE bytes when the server returns text/event-stream. Read or cancel the stream when done. */
+        stream?: ReadableStream<Uint8Array>;
+    }
 }
 
 export class Shell {
@@ -101,36 +106,42 @@ export class Shell {
     }
 
     /**
-     * View output of the specified shell session
-     * Supports SSE streaming if Accept header contains 'text/event-stream'
+     * View a shell snapshot or request live output with Accept: text/event-stream.
+     * If the server returns JSON, the snapshot is available in body.data as usual.
      *
      * @param {Sandbox.ShellViewRequest} request
      * @param {Shell.RequestOptions} requestOptions - Request-specific configuration.
      *
      * @example
-     *     await client.shell.view({
-     *         id: "id"
-     *     })
+     *     const result = await client.shell.view({ id: "id" }, { headers: { Accept: "text/event-stream" } });
+     *     if (result.ok && result.body.stream) {
+     *         const reader = result.body.stream.getReader();
+     *         console.log(await reader.read());
+     *         await reader.cancel();
+     *     }
      */
     public view(
         request: Sandbox.ShellViewRequest,
         requestOptions?: Shell.RequestOptions,
-    ): core.HttpResponsePromise<core.APIResponse<Sandbox.ResponseShellViewResult, Sandbox.shell.view.Error>> {
+    ): core.HttpResponsePromise<core.APIResponse<Shell.ViewResult, Sandbox.shell.view.Error>> {
         return core.HttpResponsePromise.fromPromise(this.__view(request, requestOptions));
     }
 
     private async __view(
         request: Sandbox.ShellViewRequest,
         requestOptions?: Shell.RequestOptions,
-    ): Promise<core.WithRawResponse<core.APIResponse<Sandbox.ResponseShellViewResult, Sandbox.shell.view.Error>>> {
+    ): Promise<core.WithRawResponse<core.APIResponse<Shell.ViewResult, Sandbox.shell.view.Error>>> {
         const _headers: core.Fetcher.Args["headers"] = mergeHeaders(this._options?.headers, requestOptions?.headers);
-        const _response = await (this._options.fetcher ?? core.fetcher)({
+        const _response = await (this._options.fetcher ?? core.fetcher)<
+            Sandbox.ResponseShellViewResult | ReadableStream<Uint8Array>
+        >({
             url: core.url.join(
                 (await core.Supplier.get(this._options.baseUrl)) ??
                     (await core.Supplier.get(this._options.environment)),
                 "v1/shell/view",
             ),
             method: "POST",
+            responseType: "json-or-sse",
             headers: _headers,
             contentType: "application/json",
             queryParameters: requestOptions?.queryParams,
@@ -146,7 +157,7 @@ export class Shell {
             return {
                 data: {
                     ok: true,
-                    body: _response.body as Sandbox.ResponseShellViewResult,
+                    body: _response.body instanceof ReadableStream ? { stream: _response.body } : _response.body,
                     headers: _response.headers,
                     rawResponse: _response.rawResponse,
                 },
