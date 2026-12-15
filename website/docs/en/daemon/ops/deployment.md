@@ -107,7 +107,7 @@ EXPOSE 18091
 CMD ["/usr/local/bin/aiod", "start"]
 ```
 
-Ensure the container reaps exited child processes; with Docker, use `--init` if the image has no init process. Native PTYs require a writable `/tmp`; on a read-only root filesystem, mount a writable `/tmp`.
+Ensure the container reaps exited child processes; with Docker, use `--init` if the image has no init process. On a read-only root container (`--read-only`), mount a writable runtime directory for the daemon user (for example `--tmpfs /run/aiod:rw,mode=0700,uid=1000,gid=1000 -e AIO_RUNTIME_DIR=/run/aiod`), and set `AIO_PTY_RUNTIME_DIR` to a short writable path if the runtime path exceeds the 100-byte Unix socket budget.
 
 ## Auth and CORS
 
@@ -133,7 +133,9 @@ On Linux, `run-as` is the default command isolator; `bwrap` can be enabled for n
 | `AIO_HOST` | `0.0.0.0` | Bind address |
 | `AIO_PORT` | `18091` | Listen port |
 | `AIO_RUNTIME_DIR` | Automatic | Runtime files and sockets |
+| `AIO_PTY_RUNTIME_DIR` | Unset | Custom parent directory for private Unix PTY session sockets outside `/tmp` (checked read-only by `aiod doctor`) |
 | `AIO_DEFAULT_USER` | Daemon account | Default Linux execution account, also used to determine file ownership on writes |
+| `AIO_FILE_TREE_ROOT` | Unset | Dedicated daemon-owned `0700` root directory enabling Unix `GET`/`PUT /v1/file/tree` USTAR transfers |
 | `AIO_EXEC_ISOLATOR` | `run-as` | Linux non-root command isolation (`run-as`, `bwrap`, `auto`; see [Command isolation](#command-isolation)) |
 | `AIO_RUN_AS_NO_NEW_PRIVS` | Unset | Controls `no_new_privs` when `run-as` switches users |
 | `AIO_COMPUTER_USE_URL` | `http://127.0.0.1:18100` | Desktop worker URL; empty disables proxying |

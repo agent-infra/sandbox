@@ -2,7 +2,8 @@
 
 import { Tab, Tabs } from '@rspress/core/theme';
 
-只需几分钟即可启动并运行 AIO Sandbox。
+> [!NOTE]
+> 本页适用于历史 AIO Sandbox 1.x（Python 服务）。新部署可看 [aiod 快速开始](/zh/daemon/start/quick-start)，升级可看 [迁移指南](/zh/daemon/start/migration)。
 
 ## 先决条件
 
@@ -11,26 +12,7 @@ import { Tab, Tabs } from '@rspress/core/theme';
 
 ## 安装
 
-### 选项 1：使用 Docker 运行（推荐）
-
-```bash
-# 拉取并运行最新版本
-docker run --security-opt seccomp=unconfined --rm -it \
-  -p 127.0.0.1:8080:8080 ghcr.io/agent-infra/sandbox:latest
-```
-
-### 选项 2：中国大陆用户
-
-使用我们的中国镜像以获得更快的下载速度：
-
-```bash
-docker run --security-opt seccomp=unconfined --rm -it \
-  -p 127.0.0.1:8080:8080 enterprise-public-cn-beijing.cr.volces.com/vefaas-public/all-in-one-sandbox:latest
-```
-
-### 选项 3：使用指定版本
-
-格式为 `agent-infra/sandbox:${version}`。例如使用 1.11.0：
+从以下两个仓库中任选一个运行。
 
 ```bash
 docker run --security-opt seccomp=unconfined --rm -it \
@@ -41,48 +23,31 @@ docker run --security-opt seccomp=unconfined --rm -it \
   -p 127.0.0.1:8080:8080 enterprise-public-cn-beijing.cr.volces.com/vefaas-public/all-in-one-sandbox:1.11.0
 ```
 
-这些示例会把宿主机端口绑定到 `127.0.0.1`，因此沙盒默认只允许本机访问。如果部署到云主机或 Kubernetes，请保持 `8080` 为私有端口，并通过反向代理或 Ingress 对外发布；详见[云上部署](/zh/guide/start/cloud-deployment)。
+这些示例会把宿主机端口绑定到 `127.0.0.1`，沙盒默认只允许本机访问。如果部署到云主机或 Kubernetes，保持 8080 为私有端口，并通过反向代理或 Ingress 对外发布，详见 [云上部署](/zh/guide/start/cloud-deployment)。
 
 > 如果端口 8080 被占用，映射到不同的端口：
 
 ```bash
 docker run --security-opt seccomp=unconfined --rm -it \
-  -p 127.0.0.1:3000:8080 ghcr.io/agent-infra/sandbox:latest
+  -p 127.0.0.1:3000:8080 ghcr.io/agent-infra/sandbox:1.11.0
 # 然后通过 http://localhost:3000 访问
 ```
 
-## 欢迎
-
-运行 Docker 命令后，您将看到 AIO Sandbox ASCII 标志：
-
-```bash
- █████╗ ██╗ ██████╗     ███████╗ █████╗ ███╗   ██╗██████╗ ██████╗  ██████╗ ██╗  ██╗
-██╔══██╗██║██╔═══██╗    ██╔════╝██╔══██╗████╗  ██║██╔══██╗██╔══██╗██╔═══██╗╚██╗██╔╝
-███████║██║██║   ██║    ███████╗███████║██╔██╗ ██║██║  ██║██████╔╝██║   ██║ ╚███╔╝
-██╔══██║██║██║   ██║    ╚════██║██╔══██║██║╚██╗██║██║  ██║██╔══██╗██║   ██║ ██╔██╗
-██║  ██║██║╚██████╔╝    ███████║██║  ██║██║ ╚████║██████╔╝██████╔╝╚██████╔╝██╔╝ ██╗
-╚═╝  ╚═╝╚═╝ ╚═════╝     ╚══════╝╚═╝  ╚═╝╚═╝  ╚═══╝╚═════╝ ╚═════╝  ╚═════╝ ╚═╝  ╚═╝
-
-🚀 AIO(All-in-One) 代理沙盒环境
-📦 镜像版本：1.0.0.93
-🌈 仪表板：http://localhost:8080/index.html
-🔌 MCP：http://localhost:8080/mcp
-📚 文档：http://localhost:8080/v1/docs
-```
+启动后可打开 [控制台](http://127.0.0.1:8080/index.html) 或 [1.x API 文档](http://127.0.0.1:8080/v1/docs)。
 
 ## 1. 安装 SDK
 
 <Tabs>
   <Tab label="Python">
 
-```python
+```bash
 pip install agent-sandbox
 ```
 
   </Tab>
   <Tab label="TypeScript">
 
-```ts
+```bash
 npm install @agent-infra/sandbox
 ```
 
@@ -214,7 +179,7 @@ curl -X 'POST' \
   </Tab>
 </Tabs>
 
-> 更多 `action_type` 详情可以在[浏览器](/guide/basic/browser)中找到。
+> 更多 `action_type` 详情可以在 [浏览器](/guide/basic/browser) 中找到。
 
 #### 使用 CDP 连接到浏览器
 
@@ -326,10 +291,10 @@ if __name__ == "__main__":
 | **终端** | `http://localhost:8080/terminal` | 终端交互 |
 | **Code Server** | `http://localhost:8080/code-server/` | VSCode Server |
 | **MCP 服务器** | `http://localhost:8080/mcp` | 模型上下文协议服务器 |
-| **Jupyter** | `http://localhost:8080/jupyter` | VSCode Server |
+| **Jupyter** | `http://localhost:8080/jupyter` | Jupyter |
 
 
 ## 获取帮助
 
-- 浏览[示例](/examples/)获取工作代码示例
-- 查看 [API 文档](/api/)了解集成详情
+- 浏览 [示例](/zh/examples/) 获取工作代码示例
+- 查看 [API 文档](/zh/api/) 了解集成详情

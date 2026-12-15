@@ -2,7 +2,7 @@
 
 ![浏览器连接方式](/architecture/aiod-browser-cdp.svg)
 
-通过 `/v1/browser/*` 截图、管理标签页和 Cookie。使用 Playwright 或 Puppeteer 时，通过 CDP 连接 Chromium。
+通过 `/v1/browser/*` 查询 CDP 端点与截图（预构建镜像 8080 网关另提供标签页、Cookie 与网络日志接口）。使用 Playwright 或 Puppeteer 时，通过 CDP 连接 Chromium。
 
 > [!NOTE]
 > 本页示例适用于 Linux。Windows 镜像的 CDP 入口见 [Windows 支持](/zh/daemon/basic/windows#浏览器连接)。
@@ -31,7 +31,7 @@ curl -fsS "$BASE_URL/v1/browser/info"
 
 ## REST API
 
-预构建镜像的 8080 网关将 `/v1/browser/tabs`、`/v1/browser/cookies`、`/v1/browser/network` 和 `/v1/browser/page/*` 转发给浏览器服务。直连 aiod 的默认端口为 18091。参数差异见 [网关差异](#网关差异)，完整参数见 [API 参考](/zh/daemon/api)。
+独立部署的 aiod（默认端口 18091）仅提供 `GET /v1/browser/info`、`GET /v1/browser/screenshot`、`POST /v1/browser/config` 与 `POST /v1/browser/actions`；直连 aiod 访问 `/v1/browser/tabs`、`/v1/browser/cookies` 或 `/v1/browser/network/*` 会返回 `404`（请改用 CDP）。预构建镜像的 8080 网关会将 `/v1/browser/tabs`、`/v1/browser/cookies`、`/v1/browser/network` 和 `/v1/browser/page/*` 转发给镜像内置的浏览器工具服务；完整参数见 [API 参考](/zh/daemon/api)。
 
 ### 截图
 
@@ -43,16 +43,18 @@ curl -fsS "$BASE_URL/v1/browser/info"
 | `quality` | JPEG 画质为 0–100，默认 85 |
 | `full_page` | 设为 `true` 可截取整个可滚动页面 |
 
-### 标签页
+### 标签页（8080 网关）
 
 | 路由 | 用途 |
 | :-- | :-- |
-| `GET /v1/browser/tabs` | 列出打开的标签页 |
+| `GET /v1/browser/tabs` | 按数字 `index` 列出打开的标签页（新标签页排在末尾并标记 `is_active: true`） |
 | `POST /v1/browser/tabs` | 打开 `url`，省略时打开 `about:blank` |
+| `PUT /v1/browser/tabs/{index}/activate` | 按 `index` 激活标签页 |
+| `DELETE /v1/browser/tabs/{index}` | 按 `index` 关闭标签页 |
 
-网关 SDK 通过 `browser_tabs`（Python）或 `browserTabs`（TypeScript）操作标签页。直连 aiod 时，用列表返回的 `id` 激活或关闭标签页。
+网关 SDK 通过 `browser_tabs`（Python）或 `browserTabs`（TypeScript）操作标签页。独立部署 aiod 时请通过 CDP 管理标签页。
 
-### Cookie
+### Cookie（8080 网关）
 
 > [!WARNING]
 > 8080 网关上的 `DELETE /v1/browser/cookies` 会清空全部 Cookie，即使传入 `name` 或 `url`。只删除指定 Cookie 时，请通过 CDP 调用 `Network.deleteCookies`。
@@ -60,37 +62,22 @@ curl -fsS "$BASE_URL/v1/browser/info"
 | 路由 | 用途 |
 | :-- | :-- |
 | `POST /v1/browser/cookies` | 提交 `cookies` 数组，每项包含 `name`、`value`，以及 `url` 或一组 `domain`、`path` |
-| `GET /v1/browser/cookies` | 按 URL 或域名读取 Cookie，支持的过滤参数见 [网关差异](#网关差异) |
+| `GET /v1/browser/cookies` | 按 `urls` 过滤读取 Cookie |
 
-### 网络请求日志
+### 网络请求日志（8080 网关）
 
-`GET /v1/browser/network/requests` 返回页面请求日志，用 `limit` 限制条数。
+`GET /v1/browser/network/requests` 返回采集到的页面请求日志（默认保留最近 1,000 条，单次默认返回最近 100 条），支持 `filter` 与 `limit` 筛选；增量读取时由客户端记录已处理的位置。
 
 ### 窗口大小
 
 向 `POST /v1/browser/config` 传入支持的 `resolution` 可调整窗口大小。省略时保留当前大小，传入不支持的值返回 422。
 
-### 网关差异
-
-| 操作 | 8080 网关 | 独立 aiod |
-| :-- | :-- | :-- |
-| 列出标签页 | 用数字 `index` 定位，新标签页排在末尾并标记 `is_active: true` | 按 Chromium 顺序列出目标，用返回的 `id` 定位 |
-| 激活标签页 | `PUT /v1/browser/tabs/{index}/activate` | `POST /v1/browser/tabs/{tab_id}/activate` |
-| 关闭标签页 | `DELETE /v1/browser/tabs/{index}` | `DELETE /v1/browser/tabs/{tab_id}` |
-| 标签页不存在 | 索引越界返回 HTTP 200 和 `success: false` | 未知 ID 返回 404 |
-| 读取 Cookie | 只支持 `urls` 过滤 | 支持 `url` 或 `domain` |
-| 删除 Cookie | 清空全部 Cookie | 用 `name` 配合 `url` 或 `domain` 删除指定项，或用 `all=true` 清空 |
-| 日志采集 | 浏览器工具连接会话时开始，默认保留最近 1000 条 | 首次查询时开始，保留最近 300 条 |
-| 清除日志 | 读取接口只接受 `filter` 和 `limit`，不支持 `clear=true` | `clear=true` 在读取后清空记录 |
-
-8080 网关默认返回最近 100 条日志，可用 `filter` 筛选。增量读取时，由客户端记录已处理的位置。
-
 ### 错误处理
 
 | 状态码 | 原因 |
 | :-- | :-- |
-| 400 | 参数组合无效，例如向独立 aiod 提交空 `cookies` 数组 |
-| 404 | 独立 aiod 找不到标签页或路由 |
+| 400 | 参数组合无效 |
+| 404 | 路由未挂载（如直连独立 aiod 访问 `/v1/browser/tabs`、`/v1/browser/cookies` 或 `/v1/browser/network/*`） |
 | 422 | JSON 语法错误、字段无效或取值不受支持 |
 | 503 | CDP 不可达或操作失败 |
 

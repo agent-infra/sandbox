@@ -13,7 +13,7 @@ The PTY combines stdout and stderr. Use [Command Execution](/daemon/basic/bash) 
 
 ## Requirements
 
-Check `GET /v1/capabilities`. On Unix, `exec.pty` is `true` when `bash` or `sh` is available.
+Check `GET /v1/capabilities`. On Unix, `exec.pty` is `true` when `bash` or `sh` and a writable PTY runtime directory are available (otherwise `exec.pty_reason` reports why PTY is disabled).
 
 ## Create a session
 
@@ -184,7 +184,7 @@ Prebuilt images serve WebShell at `/terminal?session_id=…`. Call `GET /v1/shel
 
 - The default limit is 20 terminals (`AIO_SHELL_MAX_SESSIONS`). At capacity, the least recently used eligible terminal is evicted. If none qualify, creation returns 400.
 - Anonymously created terminals expire after 3,600 idle seconds by default (`AIO_SHELL_SESSION_TIMEOUT_SECS`). A running command or attached WebSocket keeps the terminal open.
-- Restarting `aiod` clears sessions and replay buffers. Native PTYs require a writable `/tmp`. Ensure the container reaps exited child processes; with Docker, use `--init` if the image has no init process.
+- Restarting `aiod` clears sessions and replay buffers. Set `AIO_PTY_RUNTIME_DIR` to place private per-session PTY directories outside `/tmp` (keep the path short so the `pty.sock` path fits within 100 bytes; `aiod doctor` checks the same directory policy without writing files). Ensure the container reaps exited child processes; with Docker, use `--init` if the image has no init process.
 
 ## Error handling
 

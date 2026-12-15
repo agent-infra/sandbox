@@ -13,7 +13,7 @@ PTY 合并标准输出和标准错误。需要分别读取时，使用 [命令�
 
 ## 运行要求
 
-调用 `GET /v1/capabilities`。Unix 主机有 `bash` 或 `sh` 时，`exec.pty` 为 `true`。
+调用 `GET /v1/capabilities`。Unix 主机具备 `bash` 或 `sh` 且 PTY 运行目录可写时，`exec.pty` 为 `true`（不可用时 `exec.pty_reason` 返回原因代码）。
 
 ## 创建会话
 
@@ -184,7 +184,7 @@ first.onmessage = ({ data }) => {
 
 - 默认最多 20 个终端（`AIO_SHELL_MAX_SESSIONS`）。达到上限时优先回收最久未用的可回收终端，没有可回收终端时返回 400。
 - 匿名创建的终端默认空闲 3,600 秒后回收（`AIO_SHELL_SESSION_TIMEOUT_SECS`）。有命令运行或 WebSocket 连接时保留终端。
-- `aiod` 重启会清空会话和回放缓存。原生 PTY 需要可写的 `/tmp`。容器需要回收已退出的子进程；使用 Docker 且镜像没有 init 时，可添加 `--init`。
+- `aiod` 重启会清空会话和回放缓存。设置 `AIO_PTY_RUNTIME_DIR` 可将私有 PTY 会话目录移出 `/tmp`（路径需足够短，使 `pty.sock` 总长度不超过 100 字节；`aiod doctor` 会以只读方式按相同策略校验该目录）。容器需要回收已退出的子进程；使用 Docker 且镜像没有 init 时，可添加 `--init`。
 
 ## 错误处理
 

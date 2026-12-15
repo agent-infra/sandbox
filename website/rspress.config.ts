@@ -16,28 +16,20 @@ import { pluginFontOpenSans } from 'rspress-plugin-font-open-sans';
 
 const siteUrl = 'https://sandbox.agent-infra.com';
 
-// The llms plugin's own mdxToMd drops import lines and unwraps JSX, but it
-// glues the v1/v2 route spans together. This does the same and separates
-// adjacent inline components with " / ".
+// Keep Markdown content and alert markers when unwrapping MDX for the llms plugin.
 function mdxToPlainMarkdown() {
-  const isJsx = (n: any) => n.type === 'mdxJsxFlowElement' || n.type === 'mdxJsxTextElement';
   const walk = (node: any) => {
     if (!Array.isArray(node.children)) return;
     const out: any[] = [];
-    let prevJsx = false;
     for (const child of node.children) {
       if (child.type === 'mdxjsEsm') continue;
       if (child.type === 'blockquote') keepAlertMarker(child);
-      if (isJsx(child)) {
-        walk(child);
-        if (prevJsx && child.type === 'mdxJsxTextElement') out.push({ type: 'text', value: ' / ' });
-        out.push(...(child.children ?? []));
-        prevJsx = true;
-        continue;
-      }
-      prevJsx = false;
       walk(child);
-      out.push(child);
+      if (child.type === 'mdxJsxFlowElement' || child.type === 'mdxJsxTextElement') {
+        out.push(...(child.children ?? []));
+      } else {
+        out.push(child);
+      }
     }
     node.children = out;
   };

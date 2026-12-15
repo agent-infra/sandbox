@@ -2,7 +2,8 @@
 
 import { Tab, Tabs } from '@rspress/core/theme';
 
-Get up and running with AIO Sandbox in just a few minutes.
+> [!NOTE]
+> This guide covers the historical AIO Sandbox 1.x Python server. For new deployments, see the [aiod Quick Start](/daemon/start/quick-start); for upgrades, see [Migration](/daemon/start/migration).
 
 ## Prerequisites
 
@@ -11,26 +12,7 @@ Get up and running with AIO Sandbox in just a few minutes.
 
 ## Installation
 
-### Option 1: Run with Docker (Recommended)
-
-```bash
-# Pull and run the latest version
-docker run --security-opt seccomp=unconfined --rm -it \
-  -p 127.0.0.1:8080:8080 ghcr.io/agent-infra/sandbox:latest
-```
-
-### Option 2: For Users in Mainland China
-
-Use the public China mirror for faster downloads:
-
-```bash
-docker run --security-opt seccomp=unconfined --rm -it \
-  -p 127.0.0.1:8080:8080 enterprise-public-cn-beijing.cr.volces.com/vefaas-public/all-in-one-sandbox:latest
-```
-
-### Option 3: Use a specific version
-
-Format `agent-infra/sandbox:${version}`, for example, to use version 1.11.0:
+Run one of the following commands, depending on your registry.
 
 ```bash
 docker run --security-opt seccomp=unconfined --rm -it \
@@ -47,42 +29,25 @@ The examples bind the host side to `127.0.0.1` so the sandbox is only reachable 
 
 ```bash
 docker run --security-opt seccomp=unconfined --rm -it \
-  -p 127.0.0.1:3000:8080 ghcr.io/agent-infra/sandbox:latest
+  -p 127.0.0.1:3000:8080 ghcr.io/agent-infra/sandbox:1.11.0
 # Then access via http://localhost:3000
 ```
 
-## Welcome
-
-After running the Docker command, you'll see the AIO Sandbox ASCII logo:
-
-```bash
- █████╗ ██╗ ██████╗     ███████╗ █████╗ ███╗   ██╗██████╗ ██████╗  ██████╗ ██╗  ██╗
-██╔══██╗██║██╔═══██╗    ██╔════╝██╔══██╗████╗  ██║██╔══██╗██╔══██╗██╔═══██╗╚██╗██╔╝
-███████║██║██║   ██║    ███████╗███████║██╔██╗ ██║██║  ██║██████╔╝██║   ██║ ╚███╔╝
-██╔══██║██║██║   ██║    ╚════██║██╔══██║██║╚██╗██║██║  ██║██╔══██╗██║   ██║ ██╔██╗
-██║  ██║██║╚██████╔╝    ███████║██║  ██║██║ ╚████║██████╔╝██████╔╝╚██████╔╝██╔╝ ██╗
-╚═╝  ╚═╝╚═╝ ╚═════╝     ╚══════╝╚═╝  ╚═╝╚═╝  ╚═══╝╚═════╝ ╚═════╝  ╚═════╝ ╚═╝  ╚═╝
-
-🚀 AIO(All-in-One) Agent Sandbox Environment
-📦 Image Version: 1.0.0.93
-🌈 Dashboard: http://localhost:8080/index.html
-🔌 MCP: http://localhost:8080/mcp
-📚 Documentation: http://localhost:8080/v1/docs
-```
+Once the container is running, open [the dashboard](http://127.0.0.1:8080/index.html) or [the 1.x API documentation](http://127.0.0.1:8080/v1/docs).
 
 ## 1. Install SDK
 
 <Tabs>
   <Tab label="Python">
 
-```python
+```bash
 pip install agent-sandbox
 ```
 
   </Tab>
   <Tab label="TypeScript">
 
-```ts
+```bash
 npm install @agent-infra/sandbox
 ```
 
@@ -326,12 +291,10 @@ Once running, you can access different interfaces:
 | **Terminal** | `http://localhost:8080/terminal` | Terminal interaction |
 | **Code Server** | `http://localhost:8080/code-server/` | VSCode Server |
 | **MCP Servers** | `http://localhost:8080/mcp` | Model Context Protocol Servers |
-| **Jupyter** | `http://localhost:8080/jupyter` | VSCode Server |
+| **Jupyter** | `http://localhost:8080/jupyter` | Jupyter |
 
 
 ## Getting Help
 
 - Browse [examples](/examples/) for working code samples
 - Review the [API documentation](/api/) for integration details
-
-Ready to build something awesome? Let's dive deeper into the specific components!

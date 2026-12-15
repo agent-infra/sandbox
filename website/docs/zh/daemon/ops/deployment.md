@@ -107,7 +107,7 @@ EXPOSE 18091
 CMD ["/usr/local/bin/aiod", "start"]
 ```
 
-容器需要回收已退出的子进程；使用 Docker 且镜像没有 init 时，可添加 `--init`。原生 PTY 需要可写的 `/tmp`，若根文件系统只读，请挂载可写的 `/tmp`。
+容器需要回收已退出的子进程；使用 Docker 且镜像没有 init 时，可添加 `--init`。在只读根容器（`--read-only`）中，请为运行用户挂载可写运行目录（例如 `--tmpfs /run/aiod:rw,mode=0700,uid=1000,gid=1000 -e AIO_RUNTIME_DIR=/run/aiod`）；若运行目录路径较长，可另设较短的可写 `AIO_PTY_RUNTIME_DIR` 以满足 Unix 套接字 100 字节路径上限。
 
 ## 鉴权与跨域
 
@@ -133,7 +133,9 @@ CMD ["/usr/local/bin/aiod", "start"]
 | `AIO_HOST` | `0.0.0.0` | 监听地址 |
 | `AIO_PORT` | `18091` | 监听端口 |
 | `AIO_RUNTIME_DIR` | 自动选择 | 运行时文件与套接字目录 |
+| `AIO_PTY_RUNTIME_DIR` | 未设置 | 将私有 Unix PTY 会话目录移出 `/tmp`（`aiod doctor` 以只读方式按相同策略校验） |
 | `AIO_DEFAULT_USER` | daemon 账户 | Linux 默认执行账户，也用于确定写入文件的属主 |
+| `AIO_FILE_TREE_ROOT` | 未设置 | 启用 Unix `GET`/`PUT /v1/file/tree` 目录树传输的专用 `0700` 根目录（归 daemon 所有） |
 | `AIO_EXEC_ISOLATOR` | `run-as` | Linux 非 root 命令隔离模式（`run-as`、`bwrap`、`auto`，见 [命令隔离](#命令隔离)） |
 | `AIO_RUN_AS_NO_NEW_PRIVS` | 未设置 | 控制 `run-as` 切换用户时的提权限制（`no_new_privs`） |
 | `AIO_COMPUTER_USE_URL` | `http://127.0.0.1:18100` | 桌面进程地址，留空会关闭连接 |

@@ -48,3 +48,18 @@ The [API reference](/daemon/api) covers `/v1/*`, desktop automation under `/v2/c
 - Before startup: run `aiod doctor --json` for an offline host check with no side effects.
 - Liveness: call `GET /health`.
 - Capability check: call `GET /v1/capabilities` (see [Sandbox Information](/daemon/basic/sandbox)) before dispatching tasks to confirm required tools are ready.
+
+## Performance reference
+
+Measured on one Linux x86_64 host with each container limited to `0.5 CPU / 512 MiB`, comparing the prebuilt `aiod` image against the 1.x Python image:
+
+| Metric | Prebuilt image (`aiod`) | 1.x Python image |
+| --- | ---: | ---: |
+| Process cold start to `/health` (median) | 1.85 s | 7.30 s |
+| `/health` to first command (median) | 6.3 ms | 147.0 ms |
+| Idle anonymous memory (cgroup `anon`) | 31.4 MiB | 241.8 MiB |
+| Stateful Python run, one client (P50 / P99) | 0.59 / 1.01 ms | 9.58 / 70.80 ms |
+| Bash `echo`, one client (P50 / P99) | 4.17 / 60.28 ms | 18.03 / 98.22 ms |
+| Mixed throughput, 32 clients for 30 s (0 errors) | 85.7 ops/s | 30.5 ops/s |
+| Overall latency, 32 clients (P50 / P99) | 250.8 / 2,273 ms | 703.5 / 3,495 ms |
+| Peak memory, 32 clients (cgroup `peak`) | 166.2 MiB | 296.0 MiB |

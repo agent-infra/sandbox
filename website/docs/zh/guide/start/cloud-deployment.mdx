@@ -1,5 +1,8 @@
 # 云上部署
 
+> [!NOTE]
+> 本页适用于历史 AIO Sandbox 1.x（Python 服务）。新部署可看 [aiod 快速开始](/zh/daemon/start/quick-start)，升级可看 [迁移指南](/zh/daemon/start/migration)。
+
 AIO Sandbox 在容器内部监听 `0.0.0.0`。部署到云主机时，不要把容器的 `8080` 端口直接发布到公网网卡上。推荐把沙盒保持在私网范围内，再通过反向代理或 Ingress 统一处理 TLS 和访问控制。
 
 ## 推荐拓扑
@@ -20,7 +23,7 @@ docker run \
   --name aio-sandbox \
   -d \
   -p 127.0.0.1:8080:8080 \
-  ghcr.io/agent-infra/sandbox:latest
+  ghcr.io/agent-infra/sandbox:1.11.0
 ```
 
 中国大陆用户可使用国内镜像：
@@ -32,7 +35,7 @@ docker run \
   --name aio-sandbox \
   -d \
   -p 127.0.0.1:8080:8080 \
-  enterprise-public-cn-beijing.cr.volces.com/vefaas-public/all-in-one-sandbox:latest
+  enterprise-public-cn-beijing.cr.volces.com/vefaas-public/all-in-one-sandbox:1.11.0
 ```
 
 ### 2. 收紧云网络
@@ -107,7 +110,7 @@ spec:
     spec:
       containers:
         - name: aio-sandbox
-          image: ghcr.io/agent-infra/sandbox:latest
+          image: ghcr.io/agent-infra/sandbox:1.11.0
           ports:
             - containerPort: 8080
 ---

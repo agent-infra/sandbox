@@ -35,9 +35,9 @@ Linux 响应示例（节选）：
     - `system`：系统上下文，包含 `os`、`os_version`、`arch`、`user`、`timezone`、`occupied_ports`（Linux 下为监听端口列表）；镜像预置非特权账户时额外返回 `sandbox_user`。
     - `runtime`：已探测到的 `python` 与 `nodejs` 解释器数组，每项含 `ver`、`bin`、`alias`。
     - `utils`：`PATH` 中可用命令行工具，按类别分组。
-- `GET /v1/capabilities` — 最近一次能力探测结果（需立即重新探测时加 `?refresh=true`）
-  - `files`：文件读写、编辑、搜索与监听等操作开关。
-  - `exec` / `bins`：命令与 PTY 可用性（`bash`、`shell`、`pty`，Windows 含 `powershell`）及解析到的可执行文件路径。
+- `GET /v1/capabilities` — 最近一次能力探测结果；运行中安装 Python 或 Node.js 后，调用 `GET /v1/capabilities?refresh=true` 即可重新探测之前缺失的解释器，无需重启 `aiod`
+  - `files`：文件读写、编辑、搜索、监听及 Unix 目录树 `tree` 等操作开关。
+  - `exec` / `bins`：命令与 PTY 可用性（`bash`、`shell`、`pty`，Unix 含 `argv` 与 `command_lookup`，Windows 含 `powershell`）及解析到的可执行文件路径。
   - `code_interpreter`：代码执行状态，包含 `status`、`kinds`、`default_python`、`default_node`、`python_kernels`。
   - `browser`：浏览器与 CDP 状态，包含 `status`、`cdp`、`cdp_endpoint`。
   - `computer`：桌面自动化状态，包含 `status`、`display`、`actions`、`resolution`。

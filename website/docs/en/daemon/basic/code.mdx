@@ -4,7 +4,7 @@ import { Tab, Tabs } from '@theme';
 
 ![How aiod runs Python and JavaScript](/architecture/aiod-code-backends.svg)
 
-Requirements: native execution needs `python3` or `node` on `PATH`; the Jupyter backend also needs `ipykernel` or `AIO_JUPYTER_ENDPOINT`.
+Requirements: native execution needs `python3` or `node` on `PATH`; the Jupyter backend also needs `ipykernel` or `AIO_JUPYTER_ENDPOINT`. After installing Python or Node.js at runtime, call `GET /v1/capabilities?refresh=true` to re-probe previously missing interpreters without restarting `aiod`.
 
 ## Run code
 

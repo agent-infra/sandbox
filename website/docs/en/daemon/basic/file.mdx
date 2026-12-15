@@ -80,8 +80,16 @@ Directory walks keep no index. `find` and `glob` walk the tree under `path` and 
 | `GET /v1/file/download` | Stream download | Raw bytes, not JSON envelope |
 | `HEAD /v1/file/download` | Download headers only | Size and validators without body |
 
-- Upload form fields: `file` is required; `path` is the destination (a form field, not a URL query; defaults to `/tmp/<filename>` on Unix); `mode` sets optional octal permissions (`0000`–`0777`, accepting `"755"`, `"0755"`, or `"0o755"`).
+- Upload form fields: `file` is required; `path` (defaults to `/tmp/<filename>` on Unix) and optional `mode` (octal permissions `0000`–`0777` such as `"0755"`, `"755"`, or `"0o755"`; special permission bits above `0777` are rejected) must be sent as `multipart/form-data` fields—`POST /v1/file/upload?path=...` returns `400`.
 - Downloads support `Range` (206), `ETag`, and `Last-Modified`. With `change_policy=abort`, a change before streaming returns 409 and a change during streaming interrupts the transfer.
+
+### Directory transfer (Unix)
+
+`GET /v1/file/tree?path=<abs_path>` and `PUT /v1/file/tree?path=<abs_path>` (`Content-Type: application/x-tar`) stream uncompressed USTAR `.tar` archives to download or create directories:
+
+- Disabled by default (`503`). To enable, set `AIO_FILE_TREE_ROOT` to an existing absolute directory owned by the daemon's effective UID with mode `0700` (cannot be `/`, and `AIO_DEFAULT_USER` must be unset or match the daemon's UID/GID; check `files.tree` in `GET /v1/capabilities`).
+- `path` must be an absolute path strictly inside `AIO_FILE_TREE_ROOT`. `PUT` only creates a new target directory atomically (`201 Created`; returns `409` if the target already exists).
+- Only regular files and directories are accepted; symlinks, special files, PAX or GNU extended headers, and cross-mount traversal are rejected (`400` or `403`).
 
 ## File watching
 

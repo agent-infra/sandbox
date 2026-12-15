@@ -2,7 +2,7 @@
 
 ![Browser connections](/architecture/aiod-browser-cdp.svg)
 
-Use `/v1/browser/*` to take screenshots and manage tabs and cookies. Connect Playwright or Puppeteer to Chromium over CDP.
+Use `/v1/browser/*` to query the CDP endpoint and take screenshots (plus tab, cookie, and network tools on the port 8080 prebuilt gateway). Connect Playwright or Puppeteer to Chromium over CDP.
 
 > [!NOTE]
 > These examples target Linux. For the CDP endpoint on Windows images, see [Windows support](/daemon/basic/windows#browser-access).
@@ -31,7 +31,7 @@ Pass `data.cdp_url` from the response to your client. If it contains a placehold
 
 ## REST API
 
-The prebuilt gateway on port 8080 forwards `/v1/browser/tabs`, `/v1/browser/cookies`, `/v1/browser/network`, and `/v1/browser/page/*` to the browser service. Standalone aiod listens on port 18091 by default. See [Gateway Differences](#gateway-differences) and the [API reference](/daemon/api).
+Standalone aiod (default port 18091) serves `GET /v1/browser/info`, `GET /v1/browser/screenshot`, `POST /v1/browser/config`, and `POST /v1/browser/actions`; direct requests to `/v1/browser/tabs`, `/v1/browser/cookies`, or `/v1/browser/network/*` on standalone aiod return `404` (use CDP instead). On prebuilt images, the port 8080 gateway routes `/v1/browser/tabs`, `/v1/browser/cookies`, `/v1/browser/network`, and `/v1/browser/page/*` to the bundled browser tools service; see the [API reference](/daemon/api).
 
 ### Screenshots
 
@@ -43,16 +43,18 @@ The prebuilt gateway on port 8080 forwards `/v1/browser/tabs`, `/v1/browser/cook
 | `quality` | Set JPEG quality from 0 to 100 (default 85) |
 | `full_page` | Set to `true` to capture the entire scrollable page |
 
-### Tabs
+### Tabs (port 8080 gateway)
 
 | Route | Use |
 | :-- | :-- |
-| `GET /v1/browser/tabs` | List open tabs |
+| `GET /v1/browser/tabs` | List open tabs by numeric `index` (each new tab is appended with `is_active: true`) |
 | `POST /v1/browser/tabs` | Open `url` or default to `about:blank` |
+| `PUT /v1/browser/tabs/{index}/activate` | Activate a tab by `index` |
+| `DELETE /v1/browser/tabs/{index}` | Close a tab by `index` |
 
-The gateway SDK exposes tab operations through `browser_tabs` in Python and `browserTabs` in TypeScript. On standalone aiod, use the returned `id` to activate or close a tab.
+The gateway SDK exposes tab operations through `browser_tabs` in Python and `browserTabs` in TypeScript. On standalone aiod, manage targets over CDP.
 
-### Cookies
+### Cookies (port 8080 gateway)
 
 > [!WARNING]
 > On port 8080, `DELETE /v1/browser/cookies` clears all cookies, even with `name` or `url`. To delete a specific cookie, call `Network.deleteCookies` over CDP.
@@ -60,37 +62,22 @@ The gateway SDK exposes tab operations through `browser_tabs` in Python and `bro
 | Route | Use |
 | :-- | :-- |
 | `POST /v1/browser/cookies` | Send a `cookies` array with `name`, `value`, and either `url` or the pair `domain` and `path` for each entry |
-| `GET /v1/browser/cookies` | Read cookies by URL or domain using the filters in [Gateway Differences](#gateway-differences) |
+| `GET /v1/browser/cookies` | Read cookies filtered by `urls` |
 
-### Network request logs
+### Network request logs (port 8080 gateway)
 
-`GET /v1/browser/network/requests` returns page request logs. Set `limit` to cap the number of entries.
+`GET /v1/browser/network/requests` returns captured page request logs (retaining up to 1,000 entries and returning the latest 100 by default). Use `filter` and `limit` to narrow results, and track the last processed entry on the client for incremental reads.
 
 ### Window size
 
 Pass a supported `resolution` to `POST /v1/browser/config` to resize the window. Omitting it keeps the current size. An unsupported value returns 422.
 
-### Gateway Differences
-
-| Operation | Port 8080 gateway | Standalone aiod |
-| :-- | :-- | :-- |
-| List tabs | Use the numeric `index`, with each new tab appended and marked `is_active: true` | Use the returned `id` to select a target in Chromium's reported order |
-| Activate tab | `PUT /v1/browser/tabs/{index}/activate` | `POST /v1/browser/tabs/{tab_id}/activate` |
-| Close tab | `DELETE /v1/browser/tabs/{index}` | `DELETE /v1/browser/tabs/{tab_id}` |
-| Missing tab | An out-of-range index returns HTTP 200 with `success: false` | An unknown ID returns 404 |
-| Read cookies | Filter by `urls` only | Filter by `url` or `domain` |
-| Delete cookies | Clears all cookies | Use `name` with `url` or `domain` to delete one, or `all=true` to clear all |
-| Collect logs | Collection starts when the browser tools connect and retains the latest 1,000 entries by default | Collection starts on the first query and retains the latest 300 entries |
-| Clear logs | The read endpoint accepts only `filter` and `limit`; it does not support `clear=true` | `clear=true` clears the log after reading |
-
-A gateway query returns the latest 100 entries by default and accepts `filter`. For incremental reads, track the last processed entry on the client.
-
 ### Error handling
 
 | Status | Cause |
 | :-- | :-- |
-| 400 | Invalid parameter combination, such as an empty `cookies` array on standalone aiod |
-| 404 | Unknown tab on standalone aiod, or a missing route |
+| 400 | Invalid parameter combination |
+| 404 | Unmounted route (such as `/v1/browser/tabs`, `/v1/browser/cookies`, or `/v1/browser/network/*` on standalone aiod) |
 | 422 | Invalid JSON, invalid fields, or an unsupported value |
 | 503 | CDP is unreachable or the operation failed |
 
