@@ -154,7 +154,8 @@ const created = await client.file.watchCreate({ path: "/tmp/demo", recursive: tr
 if (!created.ok) throw new Error("watchCreate failed");
 const watcherBody = created.body as WatchCreateBody;
 if (!watcherBody.success) throw new Error("watchCreate failed");
-const { watcher_id: watcher, initial_cursor: cursor } = watcherBody.data;
+const watcher = watcherBody.data.watcher_id;
+let cursor = watcherBody.data.initial_cursor;
 
 await client.bash.exec({ command: "echo 'X = 1' > /tmp/demo/util.py" });
 const polled = await client.file.watchPoll(watcher, { cursor, timeout: 10 });
@@ -163,7 +164,8 @@ const page = (polled.body as WatchPollBody).data;
 for (const event of page.events) {
   console.log(event.seq, event.type, event.relative_path);
 }
-console.log(page.cursor, page.overflow);
+cursor = page.cursor;
+console.log(cursor, page.overflow);
 await client.file.watchStop(watcher);
 ```
 
