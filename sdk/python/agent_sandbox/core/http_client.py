@@ -89,6 +89,26 @@ def _should_retry(response: httpx.Response) -> bool:
     return response.status_code >= 500 or response.status_code in retryable_400s
 
 
+def _can_replay_body(content: object, files: typing.Optional[RequestFiles]) -> bool:
+    # HTTPX rewinds seekable files before sending multipart data. An exhausted
+    # iterator or non-seekable upload would silently send an empty body instead.
+    if content is not None and not isinstance(content, bytes):
+        return False
+    if files is None:
+        return True
+    entries = files.items() if isinstance(files, typing.Mapping) else files
+    for _, file in entries:
+        data = file[1] if isinstance(file, tuple) else file
+        if isinstance(data, (bytes, str)):
+            continue
+        try:
+            if not data.seekable():
+                return False
+        except (AttributeError, OSError, ValueError):
+            return False
+    return True
+
+
 def remove_omit_from_dict(
     original: typing.Dict[str, typing.Optional[typing.Any]],
     omit: typing.Optional[typing.Any],
@@ -188,7 +208,7 @@ class HttpClient:
         ] = None,
         headers: typing.Optional[typing.Dict[str, typing.Any]] = None,
         request_options: typing.Optional[RequestOptions] = None,
-        retries: int = 2,
+        retries: int = 0,
         omit: typing.Optional[typing.Any] = None,
         force_multipart: typing.Optional[bool] = None,
     ) -> httpx.Response:
@@ -248,7 +268,7 @@ class HttpClient:
 
         max_retries: int = request_options.get("max_retries", 0) if request_options is not None else 0
         if _should_retry(response=response):
-            if max_retries > retries:
+            if max_retries > retries and _can_replay_body(content, request_files):
                 time.sleep(_retry_timeout(response=response, retries=retries))
                 return self.request(
                     path=path,
@@ -256,12 +276,14 @@ class HttpClient:
                     base_url=base_url,
                     params=params,
                     json=json,
+                    data=data,
                     content=content,
                     files=files,
                     headers=headers,
                     request_options=request_options,
                     retries=retries + 1,
                     omit=omit,
+                    force_multipart=force_multipart,
                 )
 
         return response
@@ -386,7 +408,7 @@ class AsyncHttpClient:
         ] = None,
         headers: typing.Optional[typing.Dict[str, typing.Any]] = None,
         request_options: typing.Optional[RequestOptions] = None,
-        retries: int = 2,
+        retries: int = 0,
         omit: typing.Optional[typing.Any] = None,
         force_multipart: typing.Optional[bool] = None,
     ) -> httpx.Response:
@@ -447,7 +469,7 @@ class AsyncHttpClient:
 
         max_retries: int = request_options.get("max_retries", 0) if request_options is not None else 0
         if _should_retry(response=response):
-            if max_retries > retries:
+            if max_retries > retries and _can_replay_body(content, request_files):
                 await asyncio.sleep(_retry_timeout(response=response, retries=retries))
                 return await self.request(
                     path=path,
@@ -455,12 +477,14 @@ class AsyncHttpClient:
                     base_url=base_url,
                     params=params,
                     json=json,
+                    data=data,
                     content=content,
                     files=files,
                     headers=headers,
                     request_options=request_options,
                     retries=retries + 1,
                     omit=omit,
+                    force_multipart=force_multipart,
                 )
         return response
 
