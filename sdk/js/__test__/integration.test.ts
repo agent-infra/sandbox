@@ -27,6 +27,25 @@ describe('Integration Tests', () => {
   });
 
   describe('FormData integration', () => {
+    it.each([ArrayBuffer, SharedArrayBuffer])(
+      'preserves $name upload bytes and respects view boundaries',
+      async (BufferType) => {
+        const buffer = new BufferType(6);
+        new Uint8Array(buffer).set([99, 0, 128, 255, 13, 88]);
+        const form = new FormDataWrapper();
+        await form.appendFile('whole', buffer);
+        await form.appendFile('view', new DataView(buffer, 1, 4));
+        await form.appendFile('named', { data: buffer, filename: 'data.bin' });
+
+        const { body } = form.getRequest();
+        const bytes = async (key: string) =>
+          Array.from(new Uint8Array(await (body.get(key) as Blob).arrayBuffer()));
+        expect(await bytes('whole')).toEqual([99, 0, 128, 255, 13, 88]);
+        expect(await bytes('view')).toEqual([0, 128, 255, 13]);
+        expect(await bytes('named')).toEqual([99, 0, 128, 255, 13, 88]);
+      }
+    );
+
     it('should create FormData with proper BodyInit compatibility', async () => {
       const formData = new FormDataWrapper();
       formData.append('key', 'value');
