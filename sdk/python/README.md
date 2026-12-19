@@ -22,6 +22,19 @@ result = client.shell.exec_command(command="ls -la")
 print(result)
 ```
 
+For regular requests, both clients default to one attempt. Set `max_retries` to
+allow extra attempts after HTTP 408, 409, 429 or 5xx responses. The following
+call makes at most three attempts.
+
+```python
+packages = client.sandbox.get_python_packages(request_options={"max_retries": 2})
+```
+
+Only enable retries for operations that are safe to repeat. Uploads need
+replayable data such as bytes or a seekable file. A non-seekable upload returns
+the original error without sending the file again. Streaming responses such as
+file downloads do not use this retry option.
+
 ## Async Support
 
 The SDK also provides async support through the `AsyncSandbox` class:
