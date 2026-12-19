@@ -255,6 +255,8 @@ class OptimizedMCPClient:
 ### Caching
 
 ```python
+import time
+
 from functools import lru_cache
 import hashlib
 
@@ -331,6 +333,7 @@ async def validate_restricted_call(tool_name, **kwargs):
 
 ```python
 import logging
+import time
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
