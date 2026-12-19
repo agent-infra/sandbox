@@ -63,7 +63,7 @@ async function getFileWithMetadata(
         };
     }
     if ("data" in file) {
-        const data = file.data;
+        const data = isSharedArrayBuffer(file.data) ? new Uint8Array(file.data) : file.data;
         const contentLength =
             file.contentLength ??
             (await tryGetContentLengthFromFileLike(data, {
@@ -86,6 +86,7 @@ function isFileLike(value: unknown): value is Uploadable.FileLike {
         isBuffer(value) ||
         isArrayBufferView(value) ||
         isArrayBuffer(value) ||
+        isSharedArrayBuffer(value) ||
         isUint8Array(value) ||
         isBlob(value) ||
         isFile(value) ||
@@ -202,6 +203,10 @@ function isArrayBufferView(value: unknown): value is ArrayBufferView {
 
 function isArrayBuffer(value: unknown): value is ArrayBuffer {
     return typeof ArrayBuffer !== "undefined" && value instanceof ArrayBuffer;
+}
+
+function isSharedArrayBuffer(value: unknown): value is SharedArrayBuffer {
+    return typeof SharedArrayBuffer !== "undefined" && value instanceof SharedArrayBuffer;
 }
 
 function isUint8Array(value: unknown): value is Uint8Array {

@@ -125,8 +125,9 @@ async function convertToBlob(value: unknown, contentType?: string): Promise<Blob
     }
 
     if (isArrayBufferView(value)) {
-        const slice = value.buffer.slice(value.byteOffset, value.byteOffset + value.byteLength);
-        return new Blob([slice instanceof ArrayBuffer ? slice : new ArrayBuffer(0)], { type: contentType });
+        // Blob needs a non-shared copy of just the bytes covered by the view.
+        const bytes = new Uint8Array(value.buffer, value.byteOffset, value.byteLength);
+        return new Blob([bytes.slice()], { type: contentType });
     }
 
     if (typeof value === "string") {
