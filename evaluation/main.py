@@ -495,17 +495,16 @@ async def run_evaluation(
     print("🚀 Starting Evaluation")
 
     eval_file = Path(eval_path)
+    tasks = XMLDatasetParser().parse(eval_file)
+    if not tasks:
+        raise ValueError(f"No runnable evaluation tasks in {eval_file}")
+    print(f"📋 Loaded {len(tasks)} evaluation tasks")
 
     # Initialize global MCP session
     if mcp_server_url:
         await init_global_mcp_session(mcp_server_url)
         # Upload test files to sandbox based on evaluation file
         await upload_test_files_to_sandbox(eval_file)
-
-    # Parse evaluation tasks using parser
-    parser = XMLDatasetParser()
-    tasks = parser.parse(eval_file)
-    print(f"📋 Loaded {len(tasks)} evaluation tasks")
 
     # Get tools from MCP server
     tools = []
@@ -631,28 +630,14 @@ def resolve_eval_file(eval_name: str) -> Path:
     """
     dataset_dir = Path(__file__).parent / "dataset"
 
-    # Handle default case
-    if eval_name == "evaluation.xml":
+    name = eval_name.removesuffix(".xml")
+    if name in ("", "evaluation"):
         return dataset_dir / "evaluation.xml"
-
-    # Remove .xml extension if present
-    eval_name = eval_name.replace(".xml", "")
-
-    # If starts with 'evaluation_', remove the prefix
-    if eval_name.startswith("evaluation_"):
-        eval_name = eval_name[12:]  # Remove 'evaluation_' prefix
-
-    # Construct full filename
-    if eval_name == "evaluation" or eval_name == "":
-        filename = "evaluation.xml"
-    else:
-        filename = f"evaluation_{eval_name}.xml"
-
-    return dataset_dir / filename
+    return dataset_dir / f"evaluation_{name.removeprefix('evaluation_')}.xml"
 
 
-async def main():
-    """Main entry point for the tool evaluation."""
+async def main() -> int:
+    """Return a nonzero exit status if any evaluation file failed to run."""
     parser = argparse.ArgumentParser(
         description="Run tool evaluation with specified evaluation file(s)"
     )
@@ -660,7 +645,7 @@ async def main():
         "--eval",
         type=str,
         default=None,
-        help="Evaluation file name (e.g., 'basic', 'browser'). If not specified, runs all evaluation files serially.",
+        help="Category or filename (e.g., 'basic' or 'evaluation_basic.xml'). Defaults to all files in sequence.",
     )
     parser.add_argument(
         "--agent",
@@ -689,12 +674,12 @@ async def main():
         eval_files = get_all_evaluation_files()
         if not eval_files:
             print("❌ Error: No evaluation files found in dataset directory")
-            return
+            return 1
         print(f"🚀 Running {len(eval_files)} evaluation files serially")
     else:
         # Run single evaluation file
         eval_file = resolve_eval_file(args.eval)
-        if not eval_file.exists():
+        if not eval_file.is_file():
             print(f"❌ Error: Evaluation file not found: {eval_file}")
             print("Available evaluation files:")
             dataset_dir = Path(__file__).parent / "dataset"
@@ -704,7 +689,7 @@ async def main():
                 if short_name == "evaluation":
                     short_name = "evaluation"
                 print(f"  - {short_name} (→ {file.name})")
-            return
+            return 1
         eval_files = [eval_file]
 
     # Process each evaluation file serially
@@ -755,6 +740,7 @@ async def main():
         f"📊 Summary: {successful} successful, {failed} failed out of {len(eval_files)} total"
     )
     print(f"{'=' * 80}")
+    return 1 if failed else 0
 
 
 if __name__ == "__main__":
@@ -768,4 +754,4 @@ if __name__ == "__main__":
     # uv run main.py --eval workflow
     # uv run main.py --eval error
     # uv run main.py --eval util
-    asyncio.run(main())
+    raise SystemExit(asyncio.run(main()))

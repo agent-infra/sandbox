@@ -61,6 +61,11 @@ uv run main.py --eval collaboration
 uv run main.py --eval workflow
 ```
 
+`--eval basic`, `--eval basic.xml`, and `--eval evaluation_basic.xml` select the same file.
+The CLI exits with status 1 if no file is found or any file fails to run.
+Files with no runnable tasks leave previous reports untouched. Batch runs
+continue with the remaining files. A score of zero does not change the exit status.
+
 ### Use OpenAI-Compatible Providers
 
 The evaluation framework also supports standard OpenAI and compatible APIs

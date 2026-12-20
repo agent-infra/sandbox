@@ -66,6 +66,10 @@ uv run main.py --eval collaboration
 uv run main.py --eval workflow
 ```
 
+`--eval basic`、`--eval basic.xml` 和 `--eval evaluation_basic.xml` 会选择同一个文件。
+找不到文件或任一文件运行失败时，命令以状态码 1 退出。没有可执行任务的文件不会覆盖已有报告。
+批量评测会继续处理其他文件。评测得分为零不影响退出状态。
+
 ### 可用的评测类别
 
 | 类别 | 描述 |
