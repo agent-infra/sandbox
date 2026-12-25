@@ -5,9 +5,6 @@ import json
 import logging
 import typing
 
-import volcenginesdkcore
-import volcenginesdkvefaas
-
 from .base import BaseProvider
 from .sign import request
 
@@ -36,6 +33,15 @@ class VolcengineProvider(BaseProvider):
         self.region = region
         self.client_side_validation = client_side_validation
 
+        try:
+            import volcenginesdkcore
+            import volcenginesdkvefaas
+        except ImportError as exc:
+            raise ImportError(
+                "VolcengineProvider requires the optional Volcengine dependencies. "
+                "Install them with: pip install 'agent-sandbox[volcengine]'"
+            ) from exc
+
         configuration = volcenginesdkcore.Configuration()
         configuration.ak = access_key
         configuration.sk = secret_key
@@ -43,6 +49,7 @@ class VolcengineProvider(BaseProvider):
         configuration.client_side_validation = client_side_validation
         volcenginesdkcore.Configuration.set_default(configuration)
 
+        self._vefaas = volcenginesdkvefaas
         self._client = volcenginesdkvefaas.VEFAASApi(
             volcenginesdkcore.ApiClient(configuration)
         )
@@ -54,7 +61,7 @@ class VolcengineProvider(BaseProvider):
         Create a new sandbox instance using Volcengine VEFAAS.
         """
         try:
-            create_request = volcenginesdkvefaas.CreateSandboxRequest(
+            create_request = self._vefaas.CreateSandboxRequest(
                 function_id=function_id,
                 timeout=timeout,
                 **kwargs,
@@ -71,7 +78,7 @@ class VolcengineProvider(BaseProvider):
         Delete an existing sandbox instance.
         """
         try:
-            delete_request = volcenginesdkvefaas.KillSandboxRequest(
+            delete_request = self._vefaas.KillSandboxRequest(
                 function_id=function_id,
                 sandbox_id=sandbox_id,
                 **kwargs,
@@ -88,7 +95,7 @@ class VolcengineProvider(BaseProvider):
         """
         try:
             include_domains = kwargs.pop("include_domains", True)
-            describe_request = volcenginesdkvefaas.DescribeSandboxRequest(
+            describe_request = self._vefaas.DescribeSandboxRequest(
                 function_id=function_id,
                 sandbox_id=sandbox_id,
                 **kwargs,
@@ -112,7 +119,7 @@ class VolcengineProvider(BaseProvider):
         Set the timeout for an existing sandbox instance.
         """
         try:
-            timeout_request = volcenginesdkvefaas.SetSandboxTimeoutRequest(
+            timeout_request = self._vefaas.SetSandboxTimeoutRequest(
                 function_id=function_id,
                 sandbox_id=sandbox_id,
                 timeout=timeout,
@@ -126,7 +133,7 @@ class VolcengineProvider(BaseProvider):
         List all sandbox instances for a function.
         """
         try:
-            list_request = volcenginesdkvefaas.ListSandboxesRequest(
+            list_request = self._vefaas.ListSandboxesRequest(
                 function_id=function_id,
                 **kwargs,
             )
