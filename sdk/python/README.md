@@ -47,6 +47,12 @@ asyncio.run(main())
 
 ### Volcengine
 
+Install the optional Volcengine dependencies:
+
+```bash
+pip install "agent-sandbox[volcengine]"
+```
+
 Create a sandbox instance using the Volcengine provider. For more details, please refer to [examples/provider_volcengine.py](examples/provider_volcengine.py).
 
 ```

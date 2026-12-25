@@ -5,7 +5,7 @@ description = "Volcengine cloud provider example for agent-sandbox"
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
-    "agent-sandbox",
+    "agent-sandbox[volcengine]",
     "python-dotenv>=1.0.0",
 ]
 
