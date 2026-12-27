@@ -16,16 +16,15 @@ function addSymmetricJitter(delay: number): number {
 }
 
 function getRetryDelayFromHeaders(response: Response, retryAttempt: number): number {
-    // Check for Retry-After header first (RFC 7231), with no jitter
+    // Check for Retry-After first, without jitter.
     const retryAfter = response.headers.get("Retry-After");
     if (retryAfter) {
-        // Parse as number of seconds...
-        const retryAfterSeconds = parseInt(retryAfter, 10);
-        if (!Number.isNaN(retryAfterSeconds) && retryAfterSeconds > 0) {
-            return Math.min(retryAfterSeconds * 1000, MAX_RETRY_DELAY);
+        // Delay seconds may be zero (RFC 9110, section 10.2.3).
+        if (/^[0-9]+$/.test(retryAfter)) {
+            return Math.min(Number(retryAfter) * 1000, MAX_RETRY_DELAY);
         }
 
-        // ...or as an HTTP date; both are valid
+        // Otherwise, try an HTTP date.
         const retryAfterDate = new Date(retryAfter);
         if (!Number.isNaN(retryAfterDate.getTime())) {
             const delay = retryAfterDate.getTime() - Date.now();
