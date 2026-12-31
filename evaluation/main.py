@@ -121,15 +121,21 @@ async def get_mcp_tools() -> List[Dict[str, Any]]:
         return []
 
     try:
-        tools_response = await _mcp_session.list_tools()
-        print(f"🔍 DEBUG: tools_response type = {type(tools_response)}")
-        print(
-            f"🔍 DEBUG: tools_response.tools length = {len(tools_response.tools) if hasattr(tools_response, 'tools') else 'N/A'}"
-        )
+        page = await _mcp_session.list_tools()
+        tools = list(page.tools)
+        seen_cursors: set[str] = set()
+        while page.nextCursor is not None:
+            cursor = page.nextCursor
+            if cursor in seen_cursors:
+                raise ValueError("MCP tools/list returned a repeated cursor")
+            seen_cursors.add(cursor)
+            # The cursor is opaque, and even an empty page can have a successor.
+            page = await _mcp_session.list_tools(cursor=cursor)
+            tools.extend(page.tools)
 
         # Convert MCP tools to Azure OpenAI format
         azure_tools = []
-        for tool in tools_response.tools:
+        for tool in tools:
             azure_tool = {
                 "type": "function",
                 "function": {

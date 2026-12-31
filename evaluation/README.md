@@ -46,6 +46,8 @@ Inspired by [Anthropic's "Writing Tools for Agents"](https://www.anthropic.com/e
 
 ## Usage
 
+Tool discovery follows every MCP `tools/list` page before running tasks. If listing fails or a cursor repeats, the evaluator reports the error and uses an empty tool list to avoid evaluating against a partial catalog.
+
 ### Run All Evaluations
 
 ```bash
